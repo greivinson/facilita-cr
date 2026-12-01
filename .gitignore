@@ -2,9 +2,16 @@
 node_modules/
 .wrangler/
 dist/
+/sale-hunter/session.json
+.browser-profile/
+Templates/branding.json
+.facilita-originals.json
+.facilita-artworks.json
 
 # Secretos y variables de entorno locales
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
 .env
 *.env
 .env.*

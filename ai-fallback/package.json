@@ -8,9 +8,7 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node test.js",
-    "test:credentials": "node --test credentials.test.js",
-    "test:catalog": "node --test catalog-discovery.test.js provider-call.test.js provider-cascade.test.js model-catalog.test.js refresh-model-catalog.test.js"
+    "check:manual": "node check-manual.js"
   },
   "keywords": ["ai-fallback", "gemini", "groq", "openrouter", "costa-rica"],
   "author": "FacilitaCR",

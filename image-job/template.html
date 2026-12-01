@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 1059px; height: 1280px; font-family: "Segoe UI", Arial, sans-serif; color: #17234d; background: #fff5fb; }
+  header { height: 200px; padding: 38px 48px 20px; display: flex; justify-content: space-between; gap: 30px; }
+  .product { width: 55%; }
+  .brand { font-size: 32px; font-weight: 900; text-transform: uppercase; }
+  .title { font-size: 28px; font-weight: 700; line-height: 1.25; max-height: 96px; overflow: hidden; margin-top: 8px; }
+  .business { text-align: right; width: 40%; }
+  .business-name { font-size: 54px; font-style: italic; font-weight: 900; color: #e50080; max-height: 100px; overflow: hidden; white-space: nowrap; padding: 0 12px; }
+  .tagline { font-size: 25px; font-style: italic; font-weight: 700; max-height: 60px; overflow: hidden; }
+  .photo { margin: 10px 40px 18px; height: 610px; border: 5px solid white; border-radius: 34px; background: #f7f7f7; box-shadow: 0 12px 25px #caaabb; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .photo img { width: 95%; height: 95%; object-fit: contain; }
+  .details { height: 270px; margin: 0 48px; display: flex; justify-content: space-between; gap: 24px; align-items: center; }
+  .facts { width: 55%; font-size: 27px; font-weight: 600; line-height: 1.55; max-height: 260px; overflow: hidden; overflow-wrap: anywhere; }
+  .sizes-label { font-size: 23px; line-height: 1.15; margin: 4px 0; }
+  .sizes-grid { display: flex; flex-wrap: wrap; gap: 5px; line-height: 1.1; }
+  .sizes-grid:empty { display: none; }
+  .size { flex: 0 0 auto; min-width: calc((100% - 40px) / 9); padding: 3px 5px; border: 1px solid #e6b3cf; border-radius: 6px; background: white; text-align: center; white-space: nowrap; font-size: 17px; }
+  .price { width: 40%; border-radius: 45px; background: #e6007f; color: white; padding: 22px 28px; font-weight: 800; }
+  .price .label { font-size: 30px; }
+  .price .amount { font-size: 55px; white-space: nowrap; }
+  .shipping { color: #17234d; background: #ffda00; border-radius: 35px; text-align: center; font-size: 28px; margin-top: 10px; padding: 8px; }
+  footer { height: 172px; border-top: 12px solid #e6007f; display: flex; align-items: center; padding: 15px 48px; gap: 35px; }
+  .cta { font-size: 30px; font-weight: 900; width: 27%; max-height: 140px; overflow: hidden; overflow-wrap: anywhere; }
+  .contacts { font-size: 25px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; max-height: 140px; overflow: hidden; }
+</style>
+</head>
+<body>
+<header>
+  <div class="product"><div class="brand">{{provider}}</div><div class="title">{{title}}</div></div>
+  <div class="business"><div class="business-name">{{brand}}</div><div class="tagline">{{tagline}}</div></div>
+</header>
+<div class="photo"><img src="{{image}}" alt=""></div>
+<div class="details">
+  <div class="facts"><div>{{phrase}}</div><div>{{original}}</div><div>{{discount}}</div><div class="sizes-label">{{sizes}}</div><div class="sizes-grid"></div></div>
+  <div class="price"><div class="label">Precio promo:</div><div class="amount">{{price}}</div><div class="shipping">+ Envío</div></div>
+</div>
+<footer><div class="cta">{{cta}}</div><div class="contacts">{{phone}}<br>{{email}}<br>{{social}}</div></footer>
+</body>
+</html>

@@ -1,7 +1,6 @@
 import { callCatalogModels } from "../provider-call.js";
-import { recordModelFunctionalityFailure } from "../model-functionality.js";
 
-export async function callGoogleAI(prompt, systemInstruction = "", apiKey, models) {
+export async function callGoogleAI(prompt, systemInstruction = "", apiKey, models, options = {}) {
   if (!apiKey) throw new Error("GEMINI_API_KEY no configurada");
 
   const promptPayload = {
@@ -17,18 +16,20 @@ export async function callGoogleAI(prompt, systemInstruction = "", apiKey, model
         ],
       },
     ],
-    generationConfig: { temperature: 0.3, maxOutputTokens: 1024 },
+    generationConfig: { temperature: 0.3, maxOutputTokens: options.maxOutputTokens ?? 1024 },
   };
 
   return callCatalogModels({
     provider: "google",
     models,
     apiKey,
-    onModelFailure: ({ provider, model, ...details }) =>
-      recordModelFunctionalityFailure(provider, model, details),
+    onModelFailure: options.onModelFailure,
+    logger: options.logger,
+    maxAttempts: options.maxAttempts ?? 2,
     request: (model) =>
-      fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      (options.fetchImpl ?? fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
+        ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
         headers: {
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey,

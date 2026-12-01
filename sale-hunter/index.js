@@ -4,9 +4,14 @@
  */
 
 import { exportAdidasDailyPromos, huntAdidasDeals } from './hunters/adidas.js';
+import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
 import { writeFailureLog } from './failure-logger.js';
+import { reconcilePromoManifest } from './promo-reconciliation.js';
+import { calculatePriceCRC } from '../shared/pricing.js';
+
+export { calculatePriceCRC } from '../shared/pricing.js';
 
 function sanitizeLogUrl(value) {
   if (!value) return null;
@@ -31,20 +36,16 @@ function summarizeResponse(response) {
 }
 
 /**
- * Calcula el precio final en colones costarricenses (CRC)
- */
-export function calculatePriceCRC(priceUsd, config, weightLbs = config.peso_default_lbs) {
-  const costoTotalUsd = priceUsd + (weightLbs * config.flete_libra_usd);
-  const totalCrc = Math.round(
-    costoTotalUsd * (1 + config.margen_ganancia) * config.tipo_cambio_crc
-  );
-  return totalCrc;
-}
-
-/**
  * Caza ofertas de todas las tiendas configuradas y las sincroniza con Cloudflare D1
  */
-export async function runSaleHunter(options = {}) {
+export async function runSaleHunter(options = {}, dependencies = {}) {
+  const loadSession = dependencies.loadSession ?? loadAdidasSession;
+  const getSettings = dependencies.getSettings ?? getOperationalSettings;
+  const huntDeals = dependencies.huntDeals ?? huntAdidasDeals;
+  const exportManifest = dependencies.exportManifest ?? exportAdidasDailyPromos;
+  const persistScan = dependencies.persistScan ?? syncHuntedDeals;
+  const logFailure = dependencies.logFailure ?? writeFailureLog;
+  const reconcileManifest = dependencies.reconcileManifest ?? reconcilePromoManifest;
   const scanRunId = randomUUID();
   const results = {
     timestamp: new Date().toISOString(),
@@ -53,13 +54,66 @@ export async function runSaleHunter(options = {}) {
     stores: {},
   };
 
+  let session;
+  try {
+    session = await loadSession(options.sessionConfigPath);
+  } catch (err) {
+    results.scan = {
+      provider: 'Adidas',
+      blocked: false,
+      blockedStatus: null,
+      challengeDetected: false,
+      accessDenied: false,
+      errorCode: err.code ?? null,
+      pagesScanned: 0,
+      sizesChecked: 0,
+      error: err.message,
+      sessionConfigCode: err.code ?? null,
+      response: null,
+    };
+    results.errors.push({
+      step: 'adidas-session',
+      message: err.message,
+      cause: err.cause?.message ?? null,
+    });
+    console.error(`⛔ ${err.message}`);
+    try {
+      await persistScan([], {
+        scanRunId,
+        provider: 'Adidas',
+        market: 'US',
+        scanStatus: 'fallida',
+        scanDetails: results.scan,
+      });
+    } catch (dbErr) {
+      results.errors.push({ step: 'database', message: dbErr.message });
+      console.error('❌ No se pudo registrar el fallo de session.json en D1:', dbErr.message);
+    }
+    try {
+      results.failureLogPath = await logFailure({
+        scanRunId,
+        startedAt: results.timestamp,
+        failures: [{
+          hunter: 'Adidas',
+          stage: 'session-config',
+          message: err.message,
+          cause: err.cause?.message ?? null,
+        }],
+      });
+    } catch (logErr) {
+      results.errors.push({ step: 'failure-log', message: logErr.message });
+      console.error('❌ No se pudo guardar el log de error:', logErr.message);
+    }
+    return results;
+  }
+
   let config;
   try {
-    config = await getOperationalSettings();
+    config = await getSettings();
   } catch (err) {
     results.errors.push({ step: 'configuration', message: err.message, cause: err.cause?.message ?? null });
     try {
-      results.failureLogPath = await writeFailureLog({
+      results.failureLogPath = await logFailure({
         scanRunId,
         startedAt: results.timestamp,
         failures: results.errors.map((error) => ({
@@ -82,19 +136,23 @@ export async function runSaleHunter(options = {}) {
 
   // 1. Adidas Hunter
   try {
-    const adidasDeals = await huntAdidasDeals({
-      minDiscount: options.minDiscount ?? 45,
+    const adidasDeals = await huntDeals({
+      minDiscount: options.minDiscount ?? 10,
       maxPages: options.maxPages ?? 4,
       sort: options.sort ?? 'top-sellers',
       checkSizes: options.checkSizes !== false,
       maxSizeChecks: options.maxSizeChecks ?? 30,
       includeMembersOnly: options.includeMembersOnly === true,
+      session,
     });
 
     results.scan = {
       provider: 'Adidas',
       blocked: adidasDeals.meta?.blocked === true,
       blockedStatus: adidasDeals.meta?.blockedStatus ?? null,
+      challengeDetected: adidasDeals.meta?.challengeDetected === true,
+      accessDenied: adidasDeals.meta?.accessDenied === true,
+      errorCode: adidasDeals.meta?.errorCode ?? null,
       pagesScanned: adidasDeals.meta?.pagesScanned ?? 0,
       sizesChecked: adidasDeals.meta?.sizesChecked ?? 0,
       error: adidasDeals.meta?.error ?? null,
@@ -110,9 +168,15 @@ export async function runSaleHunter(options = {}) {
       })),
     };
     if (adidasDeals.meta?.blocked) {
+      const message = adidasDeals.meta.accessDenied
+        ? 'Adidas denegó el acceso a la página; la corrida se detuvo.'
+        : adidasDeals.meta.challengeDetected
+          ? 'Adidas devolvió una página de verificación; la corrida se detuvo.'
+          : `Adidas bloqueó la corrida con HTTP ${adidasDeals.meta.blockedStatus}.`;
       results.errors.push({
         step: 'adidas-scan',
-        message: `Adidas bloqueo la corrida con HTTP ${adidasDeals.meta.blockedStatus}.`,
+        code: adidasDeals.meta.errorCode ?? null,
+        message,
         url: adidasDeals.meta.failureUrl,
         response: adidasDeals.meta.response,
       });
@@ -142,7 +206,13 @@ export async function runSaleHunter(options = {}) {
     }));
 
     if (adidasDeals.meta?.blocked) {
-      console.error(`\n⛔ Adidas: corrida bloqueada (HTTP ${adidasDeals.meta.blockedStatus}); no se muestra como exitosa.`);
+      console.error(
+        adidasDeals.meta.accessDenied
+          ? '\n⛔ Adidas: acceso denegado; corrida detenida.'
+          : adidasDeals.meta.challengeDetected
+            ? '\n⛔ Adidas: se detectó una página de verificación; corrida detenida.'
+            : `\n⛔ Adidas: corrida bloqueada (HTTP ${adidasDeals.meta.blockedStatus}); no se muestra como exitosa.`
+      );
     } else if (adidasDeals.meta?.error) {
       console.error(`\n⚠️ Adidas: corrida incompleta: ${adidasDeals.meta.error}`);
     } else if (adidasDeals.meta?.failures?.length) {
@@ -152,7 +222,7 @@ export async function runSaleHunter(options = {}) {
     }
 
     try {
-      const manifestPath = await exportAdidasDailyPromos(results.stores.adidas, {
+      const manifestPath = await exportManifest(results.stores.adidas, {
         scanRunId,
         scanMeta: adidasDeals.meta,
       });
@@ -165,7 +235,7 @@ export async function runSaleHunter(options = {}) {
 
     try {
       console.log('💾 Sincronizando ofertas, historial y observaciones en Cloudflare D1...');
-      await syncHuntedDeals(results.stores.adidas, {
+      await persistScan(results.stores.adidas, {
         scanRunId,
         provider: 'Adidas',
         market: 'US',
@@ -175,6 +245,15 @@ export async function runSaleHunter(options = {}) {
         scanDetails: results.scan,
       });
       console.log(`✨ D1 actualizado para la corrida ${scanRunId}.`);
+      if (results.manifestPath) {
+        try {
+          results.reconciliation = await reconcileManifest(results.manifestPath, { expectedScanRunId: scanRunId });
+          console.log(`🔎 Manifiesto conciliado: ${results.reconciliation.compared} promociones; ${results.reconciliation.repaired} observaciones reparadas.`);
+        } catch (err) {
+          results.errors.push({ step: 'adidas-reconciliation', message: err.message });
+          console.error('❌ No se pudo conciliar el manifiesto con D1:', err.message);
+        }
+      }
     } catch (err) {
       results.errors.push({ step: 'database', message: err.message });
       console.error('❌ No se pudo sincronizar Adidas con D1:', err.message);
@@ -208,7 +287,7 @@ export async function runSaleHunter(options = {}) {
   }
 
   try {
-    results.failureLogPath = await writeFailureLog({
+    results.failureLogPath = await logFailure({
       scanRunId,
       startedAt: results.timestamp,
       failures: results.errors.map((error) => ({

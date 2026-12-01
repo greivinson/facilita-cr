@@ -1,7 +1,6 @@
 import { callCatalogModels } from "../provider-call.js";
-import { recordModelFunctionalityFailure } from "../model-functionality.js";
 
-export async function callOpenRouter(prompt, systemInstruction = "", apiKey, models) {
+export async function callOpenRouter(prompt, systemInstruction = "", apiKey, models, options = {}) {
   if (!apiKey) throw new Error("OPENROUTER_API_KEY no configurada");
 
   const messages = [];
@@ -12,18 +11,20 @@ export async function callOpenRouter(prompt, systemInstruction = "", apiKey, mod
     provider: "openrouter",
     models,
     apiKey,
-    onModelFailure: ({ provider, model, ...details }) =>
-      recordModelFunctionalityFailure(provider, model, details),
+    onModelFailure: options.onModelFailure,
+    logger: options.logger,
+    maxAttempts: options.maxAttempts ?? 2,
     request: (model) =>
-      fetch("https://openrouter.ai/api/v1/chat/completions", {
+      (options.fetchImpl ?? fetch)("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
+        ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
           "HTTP-Referer": "https://facilita.cr",
           "X-Title": "FacilitaCR Sale Hunter",
         },
-        body: JSON.stringify({ model, messages, temperature: 0.3, max_tokens: 1024 }),
+        body: JSON.stringify({ model, messages, temperature: 0.3, max_tokens: options.maxOutputTokens ?? 1024 }),
       }),
     extractText: (data) => data.choices?.[0]?.message?.content,
   });

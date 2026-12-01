@@ -1,0 +1,8 @@
+# Variables para wrangler dev; los secretos desplegados se configuran aparte.
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_ALLOWED_IDS=
+
+# Configura al menos una clave de IA para las conversaciones asistidas.
+GEMINI_API_KEY=
+GROQ_API_KEY=
+OPENROUTER_API_KEY=

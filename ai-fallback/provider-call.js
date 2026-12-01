@@ -40,6 +40,7 @@ export async function callCatalogModels({
   extractText,
   onModelFailure = async () => {},
   logger = console,
+  maxAttempts = 2,
 }) {
   if (!Array.isArray(models) || models.length === 0) {
     throw new ProviderCallError({
@@ -53,12 +54,13 @@ export async function callCatalogModels({
   let lastUnavailable;
   for (const model of models) {
     let response;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
         response = await request(model);
       } catch (error) {
-        if (attempt === 0) continue;
+        if (attempt + 1 < maxAttempts) continue;
         const message = sanitizeMessage(error.message, apiKey);
+        await onModelFailure({ provider, model, code: error.code || error.name || "network_error", message });
         logger.warn("Provider request failed", {
           provider,
           model,
@@ -118,15 +120,17 @@ export async function callCatalogModels({
       }
       if (status === 429 || status === 401 || status === 403) {
         const fallbackAction = status === 429 ? "next-provider_rate_limited" : "next-provider_auth";
+        await onModelFailure({ provider, model, status, code, message });
         logger.warn("Provider unavailable", {
           provider, model, status, error_code: code, message, fallback_action: fallbackAction,
         });
         throw new ProviderCallError({ provider, model, status, code, message, fallbackAction });
       }
-      if ((status === 408 || status >= 500) && attempt === 0) continue;
+      if ((status === 408 || status >= 500) && attempt + 1 < maxAttempts) continue;
 
       const transient = status === 408 || status >= 500;
       const fallbackAction = transient ? "next-provider" : "stop";
+      await onModelFailure({ provider, model, status, code, message });
       logger.warn("Provider request rejected", {
         provider, model, status, error_code: code, message, fallback_action: fallbackAction,
       });

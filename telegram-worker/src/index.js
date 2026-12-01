@@ -1,8 +1,7 @@
 // ============================================================
 // FacilitaCR — Cloudflare Worker + Telegram + D1 + Gemini AI
 // Sistema de compras por encargo USA -> Costa Rica
-// Versión: 3.0 (Descubrimiento Dinámico de Modelos Flash/Lite)
-// Costo operativo: $0/mes | 100% Nativo Google AI
+// Cascada de modelos gratuitos aprobados en D1
 // ============================================================
 
 import {
@@ -11,42 +10,18 @@ import {
   parseOperationalSettings,
 } from "../../shared/config.js";
 import {
-  selectInferenceFreeTextModels,
   selectRankedFreeTextModels,
 } from "../../shared/model-catalog.js";
-
-async function getCandidateModels(db, provider = "google") {
-  const rows = await db
-    .prepare(
-      `SELECT provider, model_id, supports_text, active, is_free, priority_rank,
-              ranking_status, functional_status, catalog_order
-       FROM catalogo_modelos_ia
-       WHERE provider = ? AND active = 1 AND supports_text = 1 AND is_free = 1
-         AND functional_status != 'failed'
-         AND (priority_rank BETWEEN 1 AND 5 OR ranking_status = 'standby')
-       ORDER BY CASE WHEN priority_rank BETWEEN 1 AND 5 THEN 0 ELSE 1 END,
-                priority_rank, catalog_order LIMIT 7`
-    )
-    .bind(provider)
-    .all();
-  return selectInferenceFreeTextModels(rows.results || [], provider);
-}
+import { createCascadeProviders, runProviderCascade } from "../../ai-fallback/provider-cascade.js";
+import { catalogAttemptRecent, catalogRefreshReminder, formatCatalogDate } from "../../shared/date.js";
+import { formatProducts, parseProductSearch, searchProducts } from "./product-search.js";
 
 async function getAvailableCatalogModels(db) {
   const rows = await db
     .prepare(
-      `SELECT provider, model_id, supports_text, active, is_free, catalog_order,
-              priority_rank, ranking_status, functional_status
-       FROM (
-         SELECT provider, model_id, supports_text, active, is_free, catalog_order,
-                priority_rank, ranking_status, functional_status,
-                ROW_NUMBER() OVER (PARTITION BY provider ORDER BY catalog_order) AS candidate_number
-         FROM catalogo_modelos_ia
-         WHERE active = 1 AND supports_text = 1
-       )
-       WHERE candidate_number <= 7
+      `SELECT * FROM cascada_modelos
        ORDER BY CASE provider WHEN 'google' THEN 1 WHEN 'groq' THEN 2 ELSE 3 END,
-                COALESCE(priority_rank, 99), catalog_order`
+                priority_rank, model_id`
     )
     .all();
   return rows.results || [];
@@ -125,135 +100,51 @@ function isAuthorized(userId, env) {
   return allowed.includes(String(userId));
 }
 
-// ── Llamada con cascada nativa a Google Gemini API ────────────────────────
-async function callGemini(candidateModels, systemPrompt, userText, env) {
-  if (!env.GEMINI_API_KEY) {
-    return {
-      answer: "⚠️ Falta el secreto GEMINI_API_KEY del Worker. Configúralo en Cloudflare y vuelve a intentarlo.",
-      modelUsed: null,
-    };
+async function removeFailedModel(db, { provider, model, status, code }) {
+  console.warn("Eliminando modelo fallido del catálogo", {
+    provider, model, status: status || null, error_code: code || "provider_error",
+  });
+  try {
+    await db.prepare("DELETE FROM catalogo_modelos_ia WHERE provider = ? AND model_id = ?")
+      .bind(provider, model).run();
+  } catch (error) {
+    const failure = new Error("No se pudo eliminar el modelo fallido de D1.", { cause: error });
+    failure.fallbackable = false;
+    throw failure;
   }
-  if (!candidateModels.length) {
-    return {
-      answer: "⚠️ No hay modelos de Google activos en el catálogo D1. Ejecuta el refresco del catálogo y vuelve a intentarlo.",
-      modelUsed: null,
-    };
-  }
+}
 
-  const promptPayload = {
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            text: `[INSTRUCCIONES INTERNAS]\n${systemPrompt}\n\n[MENSAJE DEL CLIENTE/ADMIN]\n${userText}`,
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.3,
-      maxOutputTokens: 1024,
+async function callAI(catalog, systemPrompt, userText, env) {
+  const keys = Object.fromEntries(
+    ["GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"]
+      .map((key) => [key, typeof env[key] === "string" ? env[key].trim() : ""])
+  );
+  if (!Object.values(keys).some(Boolean)) {
+    return "⚠️ No hay credenciales de IA configuradas en el Worker.";
+  }
+  const logger = {
+    warn(label, { message, ...details }) {
+      console.warn(label, details);
     },
   };
-
-  for (const model of candidateModels) {
-    const modelPath = model.startsWith("models/") ? model : `models/${model}`;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/${modelPath}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": env.GEMINI_API_KEY,
-            },
-            body: JSON.stringify(promptPayload),
-          }
-        );
-
-        if (!res.ok) {
-          let details = {};
-          try {
-            const body = await res.json();
-            details = body.error || body;
-          } catch {}
-          const errorMessage = String(details.message || res.statusText || "Request failed")
-            .replace(env.GEMINI_API_KEY, "[REDACTED]")
-            .replace(/[\r\n\t]+/g, " ")
-            .slice(0, 240);
-          const errorCode = details.status || details.code || null;
-          const logEntry = {
-            provider: "google",
-            model,
-            status: res.status,
-            error_code: errorCode,
-            message: errorMessage,
-          };
-
-          if (res.status === 404) {
-            console.warn("Provider model unavailable", { ...logEntry, fallback_action: "next-model" });
-            break;
-          }
-          if (res.status === 429 || res.status === 401 || res.status === 403) {
-            console.warn("Provider unavailable", {
-              ...logEntry,
-              fallback_action: res.status === 429 ? "stop-provider_rate_limited" : "stop-provider_auth",
-            });
-            return {
-              answer: res.status === 429
-                ? "⚠️ Google alcanzó su cuota. El catálogo no tiene otro proveedor configurado para Telegram; inténtalo más tarde."
-                : "⚠️ Google rechazó la credencial del Worker. Revisa GEMINI_API_KEY en los secretos de Cloudflare.",
-              modelUsed: null,
-            };
-          }
-          if ((res.status === 408 || res.status >= 500) && attempt === 0) continue;
-
-          const fatal = res.status < 500 && res.status !== 408;
-          console.warn("Provider request rejected", {
-            ...logEntry,
-            fallback_action: fatal ? "stop_invalid_request" : "next-model",
-          });
-          if (fatal) {
-            return {
-              answer: "⚠️ Google rechazó la solicitud del modelo. Revisa el formato de la solicitud antes de reintentar.",
-              modelUsed: null,
-            };
-          }
-          break;
-        }
-
-        const data = await res.json();
-        const answer = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (answer) {
-          console.log(`⚡ Modelo exitoso en la cascada: ${modelPath}`);
-          return { answer, modelUsed: modelPath };
-        }
-        return {
-          answer: "⚠️ Google respondió sin texto. Revisa el catálogo o el formato de la solicitud.",
-          modelUsed: null,
-        };
-      } catch (err) {
-        if (attempt === 0) continue;
-        console.warn("Provider network failure", {
-          provider: "google",
-          model,
-          error_code: err.name || "network_error",
-          message: String(err.message || "Network error")
-            .replace(env.GEMINI_API_KEY, "[REDACTED]")
-            .replace(/[\r\n\t]+/g, " ")
-            .slice(0, 240),
-          fallback_action: "next-model",
-        });
-      }
-    }
+  try {
+    const result = await runProviderCascade({
+      prompt: userText,
+      systemInstruction: systemPrompt,
+      keys,
+      catalog,
+      providers: createCascadeProviders((failure) => removeFailedModel(env.DB, failure), { logger }),
+      logger,
+    });
+    console.log("Modelo exitoso en la cascada", { provider: result.provider, model: result.model });
+    return result.text;
+  } catch (error) {
+    console.error("No se pudo completar la solicitud de IA.", {
+      provider: error.provider || null, model: error.model || null, status: error.status || null,
+      error_code: error.code || error.name,
+    });
+    return "⚠️ No pude usar los modelos de IA disponibles. Revisa el catálogo, las credenciales y las cuotas.";
   }
-
-  return {
-    answer: "⚠️ No pude conectar con los modelos activos de Google en D1. Revisa el estado del catálogo y la cuota.",
-    modelUsed: null,
-  };
 }
 
 // ── Ejecutar acciones sobre D1 y Sistema ──────────────────────────────────
@@ -429,7 +320,7 @@ async function executeAction(action, db, env) {
 
     // ── El refresco ocurre en el proceso programado externo ────────────────
     case "refresh_models": {
-      return "El catálogo se actualiza desde el proceso semanal del equipo administrador; el Worker no consulta proveedores ni modifica el catálogo.";
+      return "El catálogo se actualiza manualmente o mediante un programador externo; el Worker no ejecuta el refresco.";
     }
 
     case "query_models": {
@@ -448,52 +339,24 @@ async function executeAction(action, db, env) {
         ? ["google", "groq", "openrouter"]
             .map((provider) => {
               const providerModels = selectRankedFreeTextModels(models, provider);
-              const providerRows = models.filter(
-                (row) => row.provider === provider && Number(row.active) === 1 && Number(row.supports_text) === 1
-              );
-              const unverifiedCount = providerRows.filter((row) => Number(row.is_free) !== 1).length;
-              const standby = providerRows.filter(
-                (row) => Number(row.is_free) === 1 &&
-                  row.ranking_status === "standby" && row.functional_status !== "failed"
-              );
-              const failedCount = models.filter(
-                (row) => row.provider === provider && row.functional_status === "failed"
-              ).length;
               const approved = providerModels.length
                 ? providerModels.map((model, index) => `${index + 1}. \`${model}\``).join("; ")
                 : "ninguno";
-              const standbyText = standby.length
-                ? `; standby: ${standby.map((row) => `\`${row.model_id}\``).join(", ")}`
-                : "";
-              const providerStatus = statuses.find((item) => item.provider === provider);
-              const rankingStatus = providerStatus?.ranking_status || "sin ranking";
-              const policyNote = provider === "openrouter"
-                ? ""
-                : `; ${unverifiedCount} sin política gratuita verificada, excluidos`;
-              const failedText = failedCount ? `; ${failedCount} excluidos por falla funcional` : "";
-              return `*${provider} (ranking: ${rankingStatus}):* ${approved}${standbyText}${policyNote}${failedText}`;
+              const tested = models.filter((row) => row.provider === provider)
+                .map((row) => row.functional_tested_at).sort().at(-1);
+              return `*${provider}:* ${approved}${tested ? `; última prueba ${formatCatalogDate(tested)}` : ""}`;
             })
             .join("\n")
         : "No hay modelos de texto activos en D1.";
       const statusText = statuses.length
         ? statuses.map((item) => {
-            const refreshed = item.last_success_at || "sin refresco exitoso";
-            const stale =
-              item.last_success_at &&
-              Date.now() - new Date(item.last_success_at).getTime() > 7 * 24 * 60 * 60 * 1000;
+            const reminder = catalogRefreshReminder(item.last_success_at);
             const safeMessage = String(item.error_message || "")
               .replace(/([_*`[\]])/g, "\\$1")
               .slice(0, 180);
             const failure = item.status === "success"
-              ? stale ? " — catálogo obsoleto (>7 días)" : ""
-              : ` — ${item.status}${item.error_code ? ` (${item.error_code})` : ""}${safeMessage ? `: ${safeMessage}` : ""}`;
-            const ranker = item.ranker_provider && item.ranker_model_id
-              ? `; ranker ${item.ranker_provider}/${item.ranker_model_id}`
-              : "";
-            const rankingError = item.ranking_error
-              ? `; detalle ranking: ${String(item.ranking_error).replace(/([_*`[\]])/g, "\\$1").slice(0, 120)}`
-              : "";
-            return `• ${item.provider}: ${item.model_count ?? 0} candidatos; último éxito ${refreshed}${ranker}${rankingError}${failure}`;
+              ? "" : ` — ${item.status}${item.error_code ? ` (${item.error_code})` : ""}${safeMessage ? `: ${safeMessage}` : ""}`;
+            return `• ${item.provider}: ${item.model_count ?? 0} verificados; último intento ${formatCatalogDate(item.last_attempt_at)}${catalogAttemptRecent(item.last_attempt_at) ? " (reciente)" : ""}; último éxito ${formatCatalogDate(item.last_success_at)}${failure}${reminder ? ` — ${reminder}` : ""}`;
           }).join("\n")
         : "No existe información de refresco; ejecuta la migración del catálogo.";
       return `📋 *Modelos de texto aprobados para uso gratuito en D1:*\n${catalogText}\n\n*Estado del catálogo:*\n${statusText}`;
@@ -505,17 +368,18 @@ async function executeAction(action, db, env) {
 }
 
 // ── Enviar mensaje a Telegram ────────────────────────────────────────────
-async function sendTelegram(chatId, text, env) {
+async function sendTelegram(chatId, text, env, { plain = false } = {}) {
   const url = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
-  await fetch(url, {
+  const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       chat_id: chatId,
       text: text.substring(0, 4096),
-      parse_mode: "Markdown",
+      ...(plain ? {} : { parse_mode: "Markdown" }),
     }),
   });
+  if (plain && !response.ok) throw new Error(`Telegram no aceptó el mensaje (HTTP ${response.status}).`);
 }
 
 // ── Handler principal ─────────────────────────────────────────────────────
@@ -533,11 +397,11 @@ export default {
     }
 
     const message = body?.message;
-    if (!message?.text) return new Response("OK");
+    if (!message?.text || !message?.chat?.id || !message?.from?.id) return new Response("OK");
 
     const chatId = message.chat.id;
     const userId = message.from.id;
-    const userText = message.text.trim();
+    const userText = typeof message.text === "string" ? message.text.trim() : "";
     const userName = message.from.first_name || "Usuario";
 
     // Validar autorización
@@ -547,6 +411,23 @@ export default {
         `⛔ Acceso denegado.\n\nTu ID es: \`${userId}\`\nAgrega este ID a \`TELEGRAM_ALLOWED_IDS\` en Cloudflare.`,
         env
       );
+      return new Response("OK");
+    }
+
+    const search = parseProductSearch(userText);
+    if (search !== null) {
+      let answer;
+      try {
+        answer = formatProducts(await searchProducts(env.DB, search));
+        if (answer.length > 4096) {
+          answer = "La respuesta es demasiado extensa. Busca por un nombre más específico o por código.";
+        }
+      } catch (error) {
+        console.error("No se pudo consultar el catálogo de productos.", error.name);
+        answer = error.message.startsWith("Escribe ")
+          ? error.message : "⚠️ No pude consultar el catálogo en D1. Inténtalo más tarde.";
+      }
+      await sendTelegram(chatId, answer, env, { plain: true });
       return new Response("OK");
     }
 
@@ -577,7 +458,7 @@ export default {
     }
     let candidateModels;
     try {
-      candidateModels = await getCandidateModels(env.DB);
+      candidateModels = await getAvailableCatalogModels(env.DB);
     } catch (err) {
       console.error("No se pudo leer el catálogo de modelos D1:", err.message);
       await sendTelegram(
@@ -599,10 +480,11 @@ export default {
           `• Flete: $${currentConfig.flete_libra_usd} USD por libra\n` +
           `• Margen: ${(currentConfig.margen_ganancia * 100).toFixed(0)}%\n` +
           `• Peso predeterminado: ${currentConfig.peso_default_lbs} lbs\n\n` +
-          `*Modelos activos:* ${candidateModels.length} modelos en cascada automática (Flash-Lite / Flash).\n\n` +
+          `*Modelos aprobados en D1:* ${candidateModels.length} (Google / Groq / OpenRouter; requieren credencial para usarse).\n\n` +
           `*¿Qué puedes decirme?*\n` +
           `📦 "Nuevo pedido para Carlos: Tenis Nike $<precio>, peso <libras>, talla <talla>"\n` +
           `💰 "¿Quiénes tienen saldo pendiente?"\n` +
+          `🔎 /buscar nombre o código, o escribe "busca ofertas de Galaxy".\n` +
           `⚙️ "Actualiza el tipo de cambio a <valor>" o "/modelos"\n\n` +
           `¡Listo para cotizar y registrar! 🚀`,
         env
@@ -613,8 +495,8 @@ export default {
     // Construir System Prompt dinámico
     const systemPrompt = buildSystemPrompt(currentConfig);
 
-    // Llamar a Gemini con la cascada de modelos descubiertos
-    const { answer: aiResponse, modelUsed } = await callGemini(
+    // Llamar a la cascada de modelos descubiertos
+    const aiResponse = await callAI(
       candidateModels,
       systemPrompt,
       `${userName} dice: ${userText}`,

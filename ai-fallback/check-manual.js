@@ -8,4 +8,7 @@ askAI('Hola, confirma en una sola frase corta que estás operativo para Facilita
     console.log(`• Modelo: ${res.model}`);
     console.log(`• Mensaje: "${res.text.trim()}"`);
   })
-  .catch(console.error);
+  .catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });

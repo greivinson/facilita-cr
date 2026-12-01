@@ -16,10 +16,10 @@ export const PROVIDERS = Object.freeze([
   },
 ]);
 
-const NON_TEXT_MODEL = /embedding|whisper|speech|audio|transcri|tts|moderation|guard|safety/i;
+const NON_CHAT_MODEL = /embedding|whisper|speech|audio|transcri|tts|orpheus|moderation|guard|safety|image|vision-only|toolcall|arabic|allam/i;
 
 function isTextModelId(modelId) {
-  return typeof modelId === "string" && modelId.length > 0 && !NON_TEXT_MODEL.test(modelId);
+  return typeof modelId === "string" && modelId.length > 0 && !NON_CHAT_MODEL.test(modelId);
 }
 
 function numericPrice(value) {
@@ -36,12 +36,15 @@ export function normalizeProviderModels(provider, payload, freeModelIds = []) {
 
   const explicitlyFree = new Set(freeModelIds);
   const models = [];
+  const seen = new Set();
   for (const model of rawModels) {
     if (!model || typeof model !== "object") continue;
 
     if (provider === "google") {
       const modelId = String(model.name || "").replace(/^models\//, "");
-      if (!model.supportedGenerationMethods?.includes("generateContent") || !isTextModelId(modelId)) continue;
+      if (!model.supportedGenerationMethods?.includes("generateContent") || !isTextModelId(modelId) ||
+          !Number.isInteger(model.inputTokenLimit) || model.inputTokenLimit < 8000 || seen.has(modelId)) continue;
+      seen.add(modelId);
       models.push({
         provider,
         model_id: modelId,
@@ -62,9 +65,11 @@ export function normalizeProviderModels(provider, payload, freeModelIds = []) {
     }
 
     const modelId = model.id;
-    if (!isTextModelId(modelId)) continue;
+    if (!isTextModelId(modelId) || seen.has(modelId)) continue;
 
     if (provider === "groq") {
+      if (model.active === false || !Number.isInteger(model.context_window) || model.context_window < 8000) continue;
+      seen.add(modelId);
       models.push({
         provider,
         model_id: modelId,
@@ -87,8 +92,9 @@ export function normalizeProviderModels(provider, payload, freeModelIds = []) {
     const modality = model.architecture?.modality;
     if (
       typeof modality !== "string" ||
-      !modality.split("->")[0].includes("text") ||
-      !modality.split("->")[1]?.includes("text")
+      !modality.split("->")[0].split("+").includes("text") ||
+      modality.split("->")[1] !== "text" ||
+      !Number.isInteger(model.context_length) || model.context_length < 8000
     ) {
       continue;
     }
@@ -97,6 +103,7 @@ export function normalizeProviderModels(provider, payload, freeModelIds = []) {
     const outputPrice = numericPrice(model.pricing?.completion);
     if (inputPrice !== 0 || outputPrice !== 0) continue;
 
+    seen.add(modelId);
     models.push({
       provider,
       model_id: modelId,

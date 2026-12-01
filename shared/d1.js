@@ -10,6 +10,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import { OPERATIONAL_CONFIG_KEYS, parseOperationalSettings } from './config.js';
+import { costaRicaDate } from './date.js';
 
 const execAsync = promisify(exec);
 const DB_NAME = 'facilita-cr';
@@ -134,6 +135,10 @@ export async function syncHuntedDeals(
       totalCrcEstimado: deal.totalCrcEstimado ?? null,
       membersOnly: deal.membersOnly === true,
       sizesChecked: deal.sizesChecked === true,
+      ...(deal.sizesChecked === true && typeof deal.sizesCheckedAt === 'string'
+        ? { sizesCheckedAt: deal.sizesCheckedAt } : {}),
+      ...(deal.sizesChecked === true && typeof deal.sizesSource === 'string'
+        ? { sizesSource: deal.sizesSource } : {}),
     };
     const detallesJson = quoteSql(JSON.stringify(detalles));
     const tiendaSql = quoteSql(tienda);
@@ -214,7 +219,7 @@ export async function syncHuntedDeals(
     const sizeVariants = Array.isArray(deal.sizeVariants)
       ? deal.sizeVariants
       : tallas.map((size) => ({ size }));
-    if (deal.sizesChecked === true) {
+    if (deal.sizesChecked === true && deal.sizesSource !== 'pagina') {
       statements.push(`
         UPDATE variantes_producto
         SET disponible = 0
@@ -276,34 +281,43 @@ export async function syncHuntedDeals(
  * @param {number} rate - Valor en colones (ej. 528.5)
  * @param {string} fuente - Fuente de la cotización (ej. 'BCCR', 'Google AI')
  */
-export async function recordDailyExchangeRate(rate, fuente = 'AI') {
-  const today = new Date().toISOString().split('T')[0];
-
+export async function recordDailyExchangeRate(rate, fuente = 'AI', {
+  fechaConsulta = costaRicaDate(),
+  fechaFuente = fechaConsulta,
+  writeSql = executeSqlFile,
+} = {}) {
+  if (!Number.isFinite(rate) || rate <= 0) throw new Error('El tipo de cambio debe ser positivo.');
+  for (const date of [fechaConsulta, fechaFuente]) {
+    const parsed = new Date(`${date}T00:00:00Z`);
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+      throw new Error('Fecha de tipo de cambio inválida.');
+    }
+  }
+  if (fechaFuente > fechaConsulta) throw new Error('La fecha de cotización no puede estar en el futuro.');
   const sql = `
-    INSERT INTO tipo_cambio_diario (fecha, tipo_cambio_crc, fuente, actualizado_el)
-    VALUES ('${today}', ${rate}, '${fuente}', datetime('now'))
+    INSERT INTO tipo_cambio_diario (fecha, tipo_cambio_crc, fuente, fecha_fuente, actualizado_el)
+    VALUES (${quoteSql(fechaConsulta)}, ${rate}, ${quoteSql(fuente)}, ${quoteSql(fechaFuente)}, datetime('now'))
     ON CONFLICT(fecha) DO UPDATE SET
       tipo_cambio_crc = excluded.tipo_cambio_crc,
       fuente = excluded.fuente,
+      fecha_fuente = excluded.fecha_fuente,
       actualizado_el = datetime('now');
 
     INSERT INTO configuracion (clave, valor, descripcion, actualizado_el)
-    VALUES ('tipo_cambio_crc', '${rate}', 'Tipo de cambio diario vigente', datetime('now'))
+    VALUES ('tipo_cambio_crc', ${quoteSql(rate)}, 'Tipo de cambio diario vigente', datetime('now'))
     ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, actualizado_el = datetime('now');
 
     INSERT INTO configuracion (clave, valor, descripcion, actualizado_el)
-    VALUES ('tipo_cambio_ultima_fecha', '${today}', 'Fecha del tipo de cambio diario', datetime('now'))
+    VALUES ('tipo_cambio_ultima_fecha', ${quoteSql(fechaConsulta)}, 'Fecha de consulta en Costa Rica', datetime('now'))
     ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, actualizado_el = datetime('now');
-  `.trim().replace(/\n/g, ' ');
-
-  const tempFile = 'C:\\workspace\\facilita\\facilita-cr\\database\\temp_rate.sql';
-  await fs.writeFile(tempFile, sql, 'utf-8');
-
-  try {
-    const command = `"${WRANGLER_BIN}" d1 execute ${DB_NAME} --remote --file=temp_rate.sql --yes`;
-    await execAsync(command, { cwd: DB_DIR });
-    return { fecha: today, tipo_cambio: rate };
-  } finally {
-    try { await fs.unlink(tempFile); } catch (_) {}
-  }
+    INSERT INTO configuracion (clave, valor, descripcion, actualizado_el)
+    VALUES ('tipo_cambio_fecha_fuente', ${quoteSql(fechaFuente)}, 'Fecha efectiva de la cotización', datetime('now'))
+    ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, actualizado_el = datetime('now');
+    INSERT INTO configuracion (clave, valor, descripcion, actualizado_el)
+    VALUES ('tipo_cambio_fuente', ${quoteSql(fuente)}, 'Fuente de la cotización', datetime('now'))
+    ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, actualizado_el = datetime('now');
+  `.trim();
+  await writeSql(sql, 'exchange_rate.sql');
+  return { fecha: fechaConsulta, fechaFuente, tipo_cambio: rate };
 }

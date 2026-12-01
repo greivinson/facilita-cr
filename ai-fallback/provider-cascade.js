@@ -1,3 +1,20 @@
+import { selectInferenceFreeTextModels } from "../shared/model-catalog.js";
+import { callGoogleAI } from "./providers/google.js";
+import { callGroq } from "./providers/groq.js";
+import { callOpenRouter } from "./providers/openrouter.js";
+
+export function createCascadeProviders(onModelFailure, { logger } = {}) {
+  return [
+    { id: "google", keyName: "GEMINI_API_KEY", call: callGoogleAI },
+    { id: "groq", keyName: "GROQ_API_KEY", call: callGroq },
+    { id: "openrouter", keyName: "OPENROUTER_API_KEY", call: callOpenRouter },
+  ].map(({ call, ...provider }) => ({
+    ...provider,
+    call: (prompt, instruction, key, models) =>
+      call(prompt, instruction, key, models, { onModelFailure, logger }),
+  }));
+}
+
 function redact(message, keys) {
   let safe = String(message || "Provider failed");
   for (const key of Object.values(keys)) {
@@ -15,28 +32,7 @@ export async function runProviderCascade({ prompt, systemInstruction, keys, cata
     const apiKey = keys[provider.keyName];
     if (!apiKey) continue;
 
-    const models = catalog
-      .filter(
-        (entry) =>
-          entry.provider === provider.id &&
-          Number(entry.active) === 1 &&
-          Number(entry.supports_text) === 1 &&
-          Number(entry.is_free) === 1 &&
-          entry.functional_status !== "failed" &&
-          ((Number(entry.priority_rank) >= 1 && Number(entry.priority_rank) <= 5) ||
-            entry.ranking_status === "standby")
-      )
-      .sort((a, b) => {
-        const aRank = Number(a.priority_rank);
-        const bRank = Number(b.priority_rank);
-        const aRanked = aRank >= 1 && aRank <= 5;
-        const bRanked = bRank >= 1 && bRank <= 5;
-        if (aRanked && bRanked) return aRank - bRank;
-        if (aRanked !== bRanked) return aRanked ? -1 : 1;
-        return Number(a.catalog_order) - Number(b.catalog_order);
-      })
-      .slice(0, 7)
-      .map((entry) => entry.model_id);
+    const models = selectInferenceFreeTextModels(catalog, provider.id);
     if (!models.length) {
       errors.push({ provider: provider.id, error: "No active text models in D1 catalog." });
       continue;
@@ -52,7 +48,7 @@ export async function runProviderCascade({ prompt, systemInstruction, keys, cata
         status: error.status || null,
         error_code: error.code || error.name || "provider_error",
         message,
-        fallback_action: error.fallbackAction || "next-provider",
+        fallback_action: error.fallbackAction || (error.fallbackable === false ? "stop" : "next-provider"),
       });
       if (error.fallbackable === false) {
         const safeError = new Error(message);

@@ -7,11 +7,9 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { callGoogleAI } from './providers/google.js';
-import { callGroq } from './providers/groq.js';
-import { callOpenRouter } from './providers/openrouter.js';
 import { getModelCatalog } from './model-catalog.js';
-import { runProviderCascade } from './provider-cascade.js';
+import { recordModelFunctionalityFailure } from './model-functionality.js';
+import { createCascadeProviders, runProviderCascade } from './provider-cascade.js';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -51,11 +49,8 @@ export async function askAI(prompt, systemInstruction = '') {
     systemInstruction,
     keys,
     catalog,
-    providers: [
-      { id: 'google', keyName: 'GEMINI_API_KEY', call: callGoogleAI },
-      { id: 'groq', keyName: 'GROQ_API_KEY', call: callGroq },
-      { id: 'openrouter', keyName: 'OPENROUTER_API_KEY', call: callOpenRouter },
-    ],
+    providers: createCascadeProviders(({ provider, model, ...details }) =>
+      recordModelFunctionalityFailure(provider, model, details)),
   });
 }
 

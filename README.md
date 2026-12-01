@@ -10,21 +10,110 @@ Los costos y límites dependen de los planes vigentes de Cloudflare y de cada pr
 
 ## 🏗️ Arquitectura
 
+```text
+Adidas US
+   │ catálogo y disponibilidad
+   ▼
+Sale Hunter ──────► promos.json local ──────► Job de imágenes
+   │                    ▲                         │
+   │                    │ comparación             ├─► fotos y reportes locales
+   ▼                    │                         └─► plantilla → diseños PNG
+Cloudflare D1 ──────────┘                               pendientes de revisión
+   ▲       ▲
+   │       ├── tipo de cambio diario ◄── API de Hacienda, si hace falta
+   │       └── catálogo de modelos ◄── descubrimiento y pruebas funcionales
+   │
+   ├──► ai-fallback local: Google → Groq → OpenRouter → texto del diseño
+   └──► Worker de Telegram: consultas, pedidos y configuración; misma cascada IA
 ```
-┌──────────────────────────────────────────────────────────┐
-│  HERRAMIENTAS LOCALES                                    │
-│  • sale-hunter/   → Ofertas Adidas, tallas y manifiesto  │
-│  • image-downloader → Descarga individual/en lote        │
-│  • ai-fallback/   → Cascada IA y catálogo de modelos     │
-│  • database/      → Esquema, migraciones y utilidades D1 │
-└───────────────────────┬──────────────────────────────────┘
-                        │ Cloudflare D1
-┌───────────────────────▼──────────────────────────────────┐
-│  CLOUDFLARE WORKERS                                      │
-│  • telegram-worker/ → Bot de Telegram multiusuario      │
-│  • usa D1 para pedidos, configuración y modelos aprobados│
-└──────────────────────────────────────────────────────────┘
-```
+
+Solo Adidas está conectado al orquestador actual; otros proveedores no deben asumirse
+implementados. El hunter, el job de imágenes y el refresco del catálogo son procesos locales
+separados. No hay un encadenamiento ni un horario automático configurado en el repositorio:
+se ejecutan manualmente o mediante un programador externo. El Worker recibe mensajes por
+webhook y comparte D1, pero no inicia esos procesos locales.
+
+### Flujo de ofertas y persistencia
+
+1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) carga el archivo local de
+   sesión y consulta la configuración operativa en D1; [`hunters/adidas.js`](sale-hunter/hunters/adidas.js)
+   consulta Adidas US con Playwright, filtra y ordena ofertas y verifica tallas de las
+   mejores candidatas. Durante la misma búsqueda elimina IDs de producto repetidos.
+   Solo consulta Adidas; no descarga imágenes.
+2. **Archivo local.** El orquestador escribe hasta 30 promociones con precios, tallas,
+   enlaces, `scanRunId` y estado en `<raíz>\adidas\YYYY-MM-DD\promos.json`, usando la
+   fecha de Costa Rica. La ruta diaria es compartida por las corridas del mismo día, por
+   lo que una corrida posterior reemplaza el manifiesto anterior. El archivo incluye URLs,
+   no las fotos.
+3. **D1.** [`shared/d1.js`](shared/d1.js) sincroniza las ofertas encontradas, no solo las
+   incluidas en el manifiesto. `ofertas` mantiene el snapshot por tienda e ID externo;
+   sus triggers registran el inicio y los cambios de precio en `ofertas_historial_precios`.
+   `corridas_escaneo` conserva el estado de cada corrida; `productos_tienda` identifica el
+   producto por proveedor, mercado e ID externo; `variantes_producto` guarda tallas y SKU;
+   y `observaciones_producto` guarda precios y disponibilidad por corrida y producto.
+   El precio no forma parte de la identidad del producto.
+4. **Conciliación.** Después de sincronizar, [`promo-reconciliation.js`](sale-hunter/promo-reconciliation.js)
+   compara cada promoción del manifiesto con observaciones previas del mismo producto y
+   agrega `comparacion`. Una coincidencia de precio y descuento identifica una oferta
+   observada anteriormente, pero **no demuestra que se haya publicado ni impide crear un
+   diseño**. La conciliación puede reparar observaciones faltantes cuando hay datos suficientes;
+   rechaza conflictos o reparaciones ambiguas.
+
+El manifiesto se escribe antes de sincronizar y conciliar D1; archivo y base de datos no
+comparten una transacción. Los errores se registran y la corrida puede quedar incompleta;
+consulta el estado y los reportes antes de continuar. La ejecución independiente
+`hunt:adidas` no sincroniza ni concilia las promociones; ver
+[Sale Hunter de Adidas](#sale-hunter-de-adidas).
+
+### Flujo de imágenes y diseños
+
+[`image-job/`](image-job) se ejecuta después y no vuelve a escanear el catálogo de Adidas:
+
+1. `download` recibe un manifiesto explícito y usa
+   [`image-downloader.js`](sale-hunter/image-downloader.js) para descargar y convertir
+   las fotos. Guarda las imágenes y un reporte local; no consulta D1 ni genera diseños.
+2. `daily` busca los manifiestos del día de Costa Rica bajo la raíz local, carga la marca
+   y asegura el tipo de cambio en D1. Después descarga o reutiliza fotos y genera diseños
+   a partir del manifiesto, las fotos, la configuración de marca, el tipo de cambio y
+   [`template.html`](image-job/template.html), renderizado localmente con Chrome.
+3. El índice local `.facilita-originals.json` identifica fotos por proveedor, mercado,
+   producto, URL y formato y verifica su huella. `.facilita-artworks.json` identifica
+   diseños por una huella de sus entradas, incluida la foto, precios, tallas, marca,
+   plantilla y tipo de cambio. Esto permite reutilizar archivos entre días, no comprobar
+   si se publicaron. `--refresh` fuerza una nueva descarga de la foto.
+4. Las fotos y reportes quedan junto al manifiesto; los PNG quedan en `promocionales\`
+   y pendientes de revisión. No se publican automáticamente. Los fallos de descarga o
+   diseño se reflejan en los reportes y en el código de salida; una corrida incompleta
+   tampoco se presenta como exitosa.
+
+El diseño muestra el precio de oferta en USD convertido a CRC y «+ Envío», sin sumar
+flete ni margen. Es distinto del estimado del hunter, que incluye peso, flete y margen.
+Para detalles y comandos, ver [Job de imágenes para AGY](#job-de-imágenes-para-agy).
+
+### Procesos auxiliares
+
+- **Texto IA y respaldo:** el job de diseños envía únicamente título y categoría a
+  [`ai-fallback/`](ai-fallback), que consulta en D1 modelos aprobados y prueba Google,
+  Groq y OpenRouter en ese orden. Si la IA falla o no devuelve una frase válida, el
+  diseño usa texto básico e informa el respaldo en su reporte. La descarga de fotos y
+  el escaneo no dependen de la IA.
+- **Actualización de modelos:** [`refresh-model-catalog.js`](ai-fallback/refresh-model-catalog.js)
+  consulta los catálogos externos, filtra candidatos gratuitos de chat y los prueba
+  secuencialmente. Ordena hasta cinco modelos funcionales por latencia en cada proveedor.
+  Guarda catálogo y estado en D1 e historial local; no se ejecuta automáticamente.
+  Las condiciones y el comando están en
+  [Catálogo de modelos IA](#-catálogo-de-modelos-ia).
+- **Tipo de cambio:** al ejecutar `daily`, [`shared/exchange-rate.js`](shared/exchange-rate.js)
+  comprueba si la cotización de venta de Hacienda ya está verificada para la fecha de
+  consulta; si no, consulta la API y actualiza `configuracion` y `tipo_cambio_diario`.
+  Si falla la consulta o persistencia, no se generan diseños. El bot también permite
+  actualizar la configuración por solicitud de un usuario autorizado; esa acción no es
+  el refresco diario de Hacienda.
+- **Telegram:** [`telegram-worker/`](telegram-worker) consulta el catálogo y los pedidos
+  en D1. Las búsquedas de productos no usan IA; las conversaciones y acciones asistidas
+  usan la misma cascada Google → Groq → OpenRouter, con credenciales propias del Worker.
+  Los mensajes y las instrucciones de atención se envían al proveedor usado. Al crear un
+  pedido se guarda el tipo de cambio aplicado, independiente de futuras actualizaciones.
 
 ## 📁 Estructura del Repositorio
 
@@ -36,12 +125,20 @@ facilita-cr/
 │   └── package.json              # Wrangler local
 ├── sale-hunter/
 │   ├── hunters/adidas.js         # Búsqueda PLP, precios y disponibilidad
+│   ├── scripts/refresh-session.js # Actualiza buildId/cabeceras con navegador visible
 │   ├── image-downloader.js       # Descarga y conversión individual/en lote
 │   ├── index.js                  # Orquestación y sincronización D1
-│   └── package.json              # Node y Sharp
+│   ├── promo-reconciliation.js   # Compara manifiesto e historial
+│   └── package.json              # Node, Playwright y Sharp
+├── image-job/
+│   ├── index.js                  # Descarga de fotos desde un manifiesto
+│   ├── daily.js                  # Procesamiento diario y tipo de cambio
+│   ├── artwork.js                # Generación y reutilización de diseños
+│   ├── registry.js               # Índice local de fotos originales
+│   └── template.html             # Plantilla de diseño promocional
 ├── ai-fallback/
 │   ├── providers/                # Adaptadores Google, Groq y OpenRouter
-│   ├── refresh-model-catalog.js  # Descubre, valida y clasifica modelos
+│   ├── refresh-model-catalog.js  # Descubre y verifica modelos de chat
 │   └── index.js                  # Cascada de inferencia
 ├── database/
 │   ├── schema.sql                # Esquema oficial D1
@@ -50,6 +147,8 @@ facilita-cr/
 ├── shared/
 │   ├── d1.js                     # Adaptador D1 para los procesos locales
 │   ├── config.js                 # Validación de configuración operativa
+│   ├── exchange-rate.js          # Tipo de cambio de Hacienda y persistencia
+│   ├── pricing.js                # Cálculo del precio estimado en CRC
 │   └── model-catalog.js          # Selección compartida de modelos IA
 ├── schema.sql                    # Esquema reducido anterior; no sustituye al oficial
 ├── .env.example                  # Plantilla sin credenciales
@@ -87,6 +186,7 @@ cd telegram-worker
 npm ci
 cd ..\sale-hunter
 npm ci
+npx playwright install chromium
 cd ..
 ```
 
@@ -136,6 +236,11 @@ npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml 
 
 Aplica la última migración antes de desplegar el código que consulta los nombres nuevos.
 
+Si `pedidos` todavía no tiene `tipo_cambio_aplicado` y está vacía, aplica también
+[`20261130_pedidos_tipo_cambio_aplicado.sql`](database/migrations/20261130_pedidos_tipo_cambio_aplicado.sql).
+Si ya existen pedidos, detente y revisa sus tipos de cambio históricos antes de migrar;
+la migración no inventa valores para ellos.
+
 El bot y Sale Hunter requieren estas claves en la tabla `configuracion`:
 `tipo_cambio_crc`, `flete_libra_usd`, `margen_ganancia` y `peso_default_lbs`.
 Provisiónalas con valores vigentes; el código no usa valores de respaldo cuando faltan o no
@@ -150,21 +255,45 @@ El margen se almacena como proporción decimal.
 
 ### Desplegar el bot de Telegram
 
+Para desarrollo local, usa [`telegram-worker/.dev.vars.example`](telegram-worker/.dev.vars.example)
+como guía para completar `telegram-worker/.dev.vars` sin subir credenciales al repositorio.
+Ese archivo solo configura `wrangler dev`: no agrega secretos en Cloudflare ni despliega el Worker.
+El `.env` de la raíz configura los procesos locales y tampoco configura el Worker desplegado.
+
 Desde `telegram-worker`, configura secretos con Wrangler y despliega:
 
 ```powershell
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_ALLOWED_IDS
 npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GROQ_API_KEY
+npx wrangler secret put OPENROUTER_API_KEY
 npm run deploy
 ```
 
+Las tres claves de IA son alternativas: configura las que vayas a utilizar. Groq y OpenRouter
+solo funcionarán como respaldo si el Worker tiene su secreto y D1 contiene modelos aprobados
+para ese proveedor. Configurar el nombre en `.dev.vars` no garantiza que el secreto remoto exista.
+
 Después de desplegar, registra en Telegram el webhook `https://api.telegram.org/bot<TU_TOKEN>/setWebhook?url=<URL_DEL_WORKER>`.
+
+Los usuarios autorizados pueden consultar productos con `/buscar Galaxy`,
+`/producto IE0552`, `buscar Galaxy`, `busca Galaxy`, `busque Galaxy`,
+`busca ofertas de Galaxy`, `dame esta oferta Galaxy`, `oferta Galaxy` o
+`muéstrame la oferta de Galaxy` (también `muestrame`, sin tilde). Las frases se
+reconocen al comienzo del mensaje; si falta el producto o código, el bot lo solicita.
+La consulta acepta entre 2 y 100 caracteres y hasta ocho palabras.
+
+El bot consulta el catálogo ya guardado en D1, no busca ofertas nuevas en las tiendas,
+y devuelve hasta cinco coincidencias con el precio y las tallas de la observación más
+reciente cuando están disponibles. Son datos históricos y pueden haber cambiado; la
+consulta no necesita IA. Las fotos no se utilizan para buscar productos.
 
 ### Sale Hunter de Adidas
 
-Hay dos formas de ejecutarlo. `npm run hunt:adidas` ejecuta la prueba independiente del
-provider (50% de descuento mínimo, una página) y guarda el manifiesto, pero no sincroniza D1.
+Hay dos formas de ejecutarlo. `npm run hunt:adidas` ejecuta la prueba independiente del provider
+(10% de descuento mínimo, una página) y guarda el manifiesto; no sincroniza ofertas, pero sí
+registra fallos de sesión/HTTP en D1.
 Para la corrida orquestada con configuración y sincronización a D1, ejecuta desde la raíz:
 
 ```powershell
@@ -181,20 +310,101 @@ npm run hunt:adidas
 cd ..
 ```
 
-La corrida orquestada usa `top-sellers`, cuatro páginas por defecto (48 artículos por página,
-hasta 192 productos) y un descuento mínimo de 45%. El provider deduplica y ordena los candidatos
-antes de consultar disponibilidad; verifica tallas solo para las 30 mejores ofertas, con pausas
-de 300–800 ms. La ejecución independiente usa sus valores de prueba: una página y 50% mínimo.
+El hunter abre la página pública con Playwright visible (`headless: false`), intercepta JSON HTTP
+200 de rutas del catálogo o payloads que contengan listas de productos, e ignora JSON ajeno como
+telemetría. Si no obtiene productos, espera hasta 15 segundos por tarjetas renderizadas antes de
+usar el DOM como respaldo. No depende de una ruta `/_next/data/{buildId}`. `session.json` sigue
+guardando cabeceras para las consultas HTTP de disponibilidad y no se versiona; el `buildId` es
+opcional para el hunter.
 
-Una respuesta 403/429 detiene toda la corrida; las fallas de tallas se conservan como
-`sizesChecked: false`. Las peticiones tienen timeout de 10 segundos y el `buildId` se renueva una
-vez si el listado devuelve 404; no hay buildId fijo de respaldo. Los precios exclusivos para
-miembros se omiten por defecto. El filtro `sale_percentage_en_us` no está habilitado porque falta
-confirmar que el endpoint actual lo acepte.
+Puedes actualizar las cabeceras con Playwright:
+
+```powershell
+cd sale-hunter
+# Opcional; por defecto abre https://www.adidas.com/us/sale
+$env:ADIDAS_SESSION_URL = 'https://www.adidas.com/us/sale'
+npm run session:refresh
+```
+
+El script espera `networkidle`, requiere HTTP 200 y contenido visible, y solo entonces reemplaza
+el JSON; incluye el `buildId` solo si la página lo expone. Si falla, conserva el archivo previo.
+El `Referer` guardado es la URL final sin credenciales, query ni fragmento; no se copian cookies
+ni estado del navegador.
+
+Por defecto, el hunter y `session:refresh` abren Chrome con un perfil persistente en
+`.browser-profile` (personalizable con `BROWSER_PROFILE_DIR`) y cierran ese contexto al terminar.
+Para iniciar Chrome con depuración remota en `127.0.0.1:9222` y el perfil separado
+`C:\chrome-debug`, ejecuta:
+
+```powershell
+cd sale-hunter
+npm run cdp:start
+# Inicia sesión en Adidas en la ventana abierta, si corresponde.
+$env:CDP_ENDPOINT = 'http://127.0.0.1:9222'
+npm start
+# Para volver al perfil persistente administrado por Sale Hunter:
+Remove-Item Env:CDP_ENDPOINT
+```
+
+El comando reutiliza un Chrome CDP que ya responde en ese puerto; no sustituye ni cierra el
+navegador existente. Inicia sesión manualmente en ese perfil si corresponde. Chrome puede exigir un directorio
+distinto del perfil predeterminado para activar depuración remota. Con CDP se usa el primer
+contexto existente y se abre una pestaña nueva; al terminar solo se cierra esa pestaña y se
+desconecta Playwright, sin cerrar Chrome ni otras pestañas. Si la conexión falla, el comando
+termina con error sin iniciar otro navegador. `session:refresh` también usa CDP cuando está
+definida la variable. El endpoint de depuración permite controlar el navegador y acceder a su
+sesión: mantenlo únicamente en loopback y no lo compartas.
+
+`session.json` sigue siendo necesario para las cabeceras de disponibilidad. Las consultas
+HTTP separadas no heredan automáticamente las cookies de Chrome. La conexión CDP no garantiza
+que Adidas permita el acceso ni un valor específico de `navigator.webdriver`.
+Las tallas se consultan en `https://www.adidas.com/api/products/<ID>/availability?sitePath=us`:
+solo se incluyen las variantes marcadas `IN_STOCK`. Ante un error no bloqueante de esa API,
+el hunter intenta leer las tallas visibles y habilitadas de la página pública del producto en
+Chrome. Si la API devuelve 403 o 429, el hunter pasa a las páginas públicas y deja de emitir
+solicitudes directas a ese endpoint durante la ejecución; la página podría generar sus propias
+solicitudes. Se respeta `Retry-After` si está presente; si exige una espera mayor de 60 segundos
+o es inválido, se detiene. Si la página pública devuelve 403 o 429, o solicita una verificación,
+se detiene. Si no se reconoce la interfaz, las tallas quedan sin verificar; eso no significa
+que el producto esté agotado.
+
+```json
+{
+  "headers": {
+    "User-Agent": "FacilitaCR-SaleHunter/1.0 (+https://github.com/greivinson/facilita-cr)",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.adidas.com/us/sale",
+    "x-nextjs-data": "1"
+  },
+  "buildId": "valor-vigente"
+}
+```
+
+Incluye solo cabeceras permitidas; el cliente rechaza cookies y no automatiza páginas de
+verificación. Si falta o es inválido, `session.json` debe incluir `headers` válidos; `buildId`
+puede omitirse. Una respuesta no-200 de la navegación principal o una ruta reconocida del
+catálogo detiene el hunter; los JSON de rutas ajenas al catálogo se ignoran. Los fallos
+se guardan como corrida `fallida` en `corridas_escaneo`; el código HTTP y la causa quedan en
+`detalles_json`. No se reintentan respuestas de bloqueo. Las consultas de disponibilidad
+conservan timeout de 10 segundos y pausa aleatoria de 2–5 segundos.
+
+Las páginas con mensajes como `unable to give you access` o `security issue was automatically
+identified` se detienen antes del respaldo DOM y se registran con `estado: "fallida"` y
+`detalles_json.errorCode: "access_denied"`.
+
+La corrida orquestada usa `top-sellers`, cuatro páginas por defecto (48 artículos por página,
+hasta 192 productos) y un descuento mínimo de 10%. El provider deduplica y ordena por mayor
+descuento primero, usando el precio más bajo como desempate, antes de consultar disponibilidad;
+verifica tallas solo para las 30 mejores ofertas. La ejecución
+independiente usa sus valores de prueba: una página y 10% mínimo. Las fallas de tallas se conservan
+como `sizesChecked: false`; los precios exclusivos para miembros se omiten por defecto. El filtro
+`sale_percentage_en_us` no está habilitado porque falta confirmar que el endpoint actual lo acepte.
 
 Si una etapa falla, Sale Hunter crea un JSON por corrida en `sale-hunter/logs/`, indicando
-hunter, etapa, mensaje, URL saneada y, cuando existe, estado HTTP, encabezados diagnósticos
-seleccionados y hasta 4 KB del cuerpo de respuesta. No registra encabezados de solicitud,
+hunter, etapa, mensaje, URL saneada y, cuando existe, estado HTTP y encabezados diagnósticos
+seleccionados. Puede incluir hasta 4 KB del cuerpo de una página de verificación; las respuestas
+HTTP distintas de 200 del cliente de disponibilidad se registran sin cuerpo. No registra encabezados de solicitud,
 cookies ni credenciales. La carpeta está excluida de Git.
 
 Las ofertas se sincronizan con D1 en `ofertas`; los triggers registran cambios de precio en
@@ -206,8 +416,8 @@ consultar el mínimo histórico sin usar el precio como identidad del producto. 
 significa que no se pudo verificar el inventario.
 
 La corrida escribe un manifiesto de hasta 30 promociones, incluyendo `scanRunId`, `scanStatus`,
-URL de producto y URL de imagen, en la ruta siguiente. Un bloqueo 403/429 se refleja en el estado
-del manifiesto y el comando termina con código de error; no se presenta como una corrida exitosa:
+URL de producto y URL de imagen, en la ruta siguiente. Un estado HTTP distinto de 200 se refleja
+como fallo y el comando termina con código de error; no se presenta como una corrida exitosa:
 
 ```text
 C:\Users\angec\OneDrive\Documents\Facilita-CR\adidas\YYYY-MM-DD\promos.json
@@ -216,6 +426,61 @@ C:\Users\angec\OneDrive\Documents\Facilita-CR\adidas\YYYY-MM-DD\promos.json
 Define `ADIDAS_EXPORT_DIR` para cambiar la carpeta raíz. El escaneo **no descarga imágenes
 automáticamente**: la descarga queda desacoplada para que un error o timeout de imágenes no
 interrumpa la consulta de tiendas.
+
+Tras sincronizar D1, la corrida orquestada agrega `comparacion` a cada promoción del manifiesto:
+
+- `observacionAnterior` contiene el precio, precio original, descuento, moneda, fecha y corrida
+  de la última observación previa; `null` significa que no se conoce, no que sea igual al precio
+  original publicado. `fechaAproximada` identifica una observación recuperada.
+- `coincideUltimaPromocion` compara precio final y porcentaje con esa observación (`null` si no
+  existe). `coincideHistorial` indica si alguna observación anterior coincide para el mismo
+  proveedor, mercado y producto. Esto no demuestra que la oferta haya sido publicada.
+- `historialAntiguoSinMercado` es solo una referencia no verificada: la tabla antigua no guarda
+  mercado. `porcentajeCalculado` permite contrastar el descuento anunciado con los precios;
+  `porcentajeDifiere` señala diferencias mayores a 0,5 puntos porcentuales, sin afirmar cuál es
+  correcto. No se modifican los valores originales ni se cuenta con nombre o código de promoción.
+
+La conciliación repara observaciones faltantes sin repetir incrementos ni sobrescribir snapshots;
+si falta el producto, también lo crea cuando el manifiesto contiene los datos necesarios. La fecha
+de una observación recuperada se aproxima al inicio de la corrida. Si falta el snapshot de oferta,
+hay tallas verificadas que requieren reconstruir variantes, o existe un conflicto, falla
+explícitamente sin intentar una reparación ambigua. El historial y estado de una corrida incompleta
+se conservan; el manifiesto solo contiene hasta 30 promociones y no reconstruye las restantes.
+
+Si la sincronización o conciliación falla, se registra el error y el comando termina con código
+distinto de cero. D1 y el archivo no forman una transacción conjunta: si falla la escritura del
+archivo después de reparar D1, se puede reintentar sin duplicar la reparación.
+
+Para verificar las tallas aún desconocidas de un manifiesto existente y actualizar sus
+observaciones históricas, desde `sale-hunter`:
+
+```powershell
+$env:CDP_ENDPOINT = 'http://127.0.0.1:9222'
+npm run sizes:update -- "C:\ruta\promos.json"
+# Opcional: empezar por un producto del manifiesto.
+npm run sizes:update -- "C:\ruta\promos.json" --first IE0552
+# Si una ejecución anterior ya recibió un bloqueo de la API, reanudar sin consultarla.
+npm run sizes:update -- "C:\ruta\promos.json" --page-only
+```
+
+La fecha y origen reales de la verificación se guardan por separado de la fecha de precios;
+el estado original de la corrida no cambia. No se actualiza `ofertas`, pues esa tabla no
+identifica el mercado. Si las tallas vienen de la página, las variantes anteriores no visibles
+no se marcan agotadas, ya que el DOM podría no mostrar la lista completa. Si falla después de escribir en D1, el archivo
+`promos.json.sizes-pending.json` permite reanudar con el mismo comando; no lo elimines antes
+de resolver la actualización pendiente. La operación se detiene ante un bloqueo y conserva
+los resultados ya verificados.
+
+Para conciliar un manifiesto existente con D1, desde la raíz:
+
+```powershell
+node --input-type=module -e "import { reconcilePromoManifest } from './sale-hunter/promo-reconciliation.js'; console.log(await reconcilePromoManifest(process.argv[1]));" "C:\ruta\promos.json"
+```
+
+La operación modifica D1 si hay registros recuperables y actualiza el manifiesto indicado. No
+ejecutes otra corrida que escriba el mismo archivo diario simultáneamente: la comprobación de
+cambio de corrida no es un bloqueo entre procesos. La ejecución independiente `hunt:adidas`
+no sincroniza ni concilia promociones.
 
 ### Downloader de imágenes
 
@@ -271,6 +536,67 @@ fallidos y sale con código distinto de cero si alguna descarga falla. También 
 npm run download -- "C:\ruta\promos.json" png
 ```
 
+Para procesar automáticamente el `promos.json` del día de Costa Rica de cada hunter y crear
+diseños promocionales, primero aplica a D1 la migración
+[`20261129_tipo_cambio_fecha_fuente.sql`](database/migrations/20261129_tipo_cambio_fecha_fuente.sql)
+**una sola vez**. La aplicación no ocurre automáticamente. En `Templates\branding.json`, bajo
+la raíz de exportación, crea la configuración local de marca y contacto usando como guía
+[`branding.example.json`](image-job/branding.example.json); reemplaza todos los marcadores.
+Estos datos no deben subirse al repositorio.
+
+Para aplicar la migración cuando corresponda, desde `database`:
+
+```powershell
+..\telegram-worker\node_modules\.bin\wrangler.cmd d1 execute facilita-cr --remote --file=.\migrations\20261129_tipo_cambio_fecha_fuente.sql --yes
+```
+
+Desde `image-job`:
+
+```powershell
+npm run daily
+# Raíz alternativa y formato opcional:
+npm run daily -- "C:\ruta\Facilita-CR" png
+# Descarga otra vez las fotos, incluso si hay copias en caché:
+npm run daily -- --refresh
+```
+
+La raíz predeterminada es `C:\Users\angec\OneDrive\Documents\Facilita-CR`; también se puede
+configurar con `FACILITA_EXPORT_DIR`. El job busca `<raíz>\<hunter>\YYYY-MM-DD\promos.json`,
+guarda fotos y `image-download-results-<scanRunId>.json` junto al manifiesto, y coloca los
+diseños PNG en `promocionales\` con `artwork-results-<scanRunId>.json`. Los diseños quedan
+pendientes de revisión y no se publican automáticamente.
+
+Antes de generar, comprueba el tipo de cambio del día en `configuracion` y
+`tipo_cambio_diario`. Si no está verificado, consulta `venta.valor` y `venta.fecha` en la
+[API pública de Hacienda](https://api.hacienda.go.cr/indicadores/tc/dolar). Guarda por separado
+la fecha de consulta en Costa Rica y la fecha efectiva de la cotización; si Hacienda devuelve la
+última cotización de un día anterior, lo indica. Si la consulta o persistencia falla, detiene
+la generación. La imagen muestra el precio promocional convertido a colones:
+`precio de oferta USD × tipo de cambio`, redondeado al colón. La imagen indica «+ Envío»;
+el importe mostrado no incluye flete ni margen de ganancia. El precio final y los costos de
+envío se implementarán por separado.
+
+El diseño se compone localmente con [`template.html`](image-job/template.html), inspirado en
+la plantilla de ejemplo, y el navegador Chrome. La plantilla JPEG no se usa como fondo porque
+incluye el producto y precio del ejemplo. `ai-fallback` intenta producir texto JSON usando
+solo título y categoría públicos; no recibe la foto, plantilla, contacto ni precios internos.
+Si falla o devuelve datos inválidos, se utiliza texto básico y se indica en el reporte.
+Cuando hay tallas verificadas disponibles, el diseño las muestra en una cuadrícula; si no hay
+tallas o no están verificadas, muestra «Consultar tallas». La plantilla usa Segoe UI con Arial
+como alternativa y registra un error si las tallas no caben sin recortarse.
+
+Los índices locales `.facilita-originals.json` y `.facilita-artworks.json` bajo la raíz
+permiten reutilizar fotos y diseños entre días. Un cambio de precio, datos, foto, plantilla o
+tipo de cambio genera un diseño nuevo sin volver a descargar necesariamente la foto; `--refresh`
+fuerza una nueva descarga porque una URL puede cambiar de contenido. Si falta un archivo, se
+reconstruye; si una foto registrada fue modificada, el job pide usar `--refresh`. No ejecutes
+instancias simultáneas sobre la misma raíz. Los índices son locales:
+para reutilizar entre equipos deben compartir la misma raíz y archivos.
+
+El comando `download` con ruta explícita conserva su comportamiento anterior y no consulta
+el tipo de cambio. El modo diario sale con código distinto de cero cuando falla una descarga
+o diseño, o si la corrida del hunter fue incompleta.
+
 Recomendación de ejecución: mantenerlo como etapa posterior y desacoplada. AGY puede invocar
 `node image-job/index.js <manifestPath> jpg` cuando `npm start` termine, o correrlo/schedulearlo
 por separado para reintentar sin volver a escanear Adidas. No lo ejecutes dentro del provider ni
@@ -285,110 +611,122 @@ bloquees el guardado de ofertas por un fallo de imágenes.
 | `TELEGRAM_BOT_TOKEN` | Token del bot desplegado | @BotFather; guardar como secreto de Wrangler |
 | `TELEGRAM_ALLOWED_IDS` | IDs de Telegram autorizados, separados por coma | @userinfobot; secreto de Wrangler |
 | `GEMINI_API_KEY` | Credencial de Google AI | [Google AI Studio](https://aistudio.google.com/apikey); secreto del Worker y entorno local |
-| `GROQ_API_KEY` | Credencial para la cascada local | Consola de Groq; entorno local |
-| `OPENROUTER_API_KEY` | Credencial para la cascada local | Consola de OpenRouter; entorno local |
+| `GROQ_API_KEY` | Credencial de Groq para respaldo | Consola de Groq; secreto del Worker y entorno local |
+| `OPENROUTER_API_KEY` | Credencial de OpenRouter para respaldo | Consola de OpenRouter; secreto del Worker y entorno local |
 | `GEMINI_FREE_MODEL_IDS` | IDs de Google aprobados explícitamente como gratuitos | Verificar plan/cuota de Google; entorno local |
 | `GROQ_FREE_MODEL_IDS` | IDs de Groq aprobados explícitamente como gratuitos | Verificar plan/cuota de Groq; entorno local |
-| `MODEL_RANKER_PROVIDER` | Proveedor del ranker (`google`, `groq` u `openrouter`) | Entorno local/programado |
-| `MODEL_RANKER_MODEL_ID` | ID de un modelo activo y aprobado del catálogo | Entorno local/programado |
 
 Para ejecutar `ai-fallback` localmente, configura las credenciales necesarias en el entorno o
 en `.env` (copiado de `.env.example`). Node 22.12 o superior carga `.env` desde la raíz mediante
 `process.loadEnvFile`. `.env` está excluido por `.gitignore`; no guardes credenciales en el
 repositorio. El orden de respaldo es Google → Groq → OpenRouter. Si faltan credenciales, el
 módulo informa qué variables hacen falta sin llamar a los proveedores.
+El `.env` local no configura el Worker. Para habilitar cada proveedor en Telegram, desde
+`telegram-worker` puedes consultar los nombres de secretos existentes con
+`npx wrangler secret list`. La lista no muestra valores ni confirma que sean válidos.
+Configura los secretos necesarios de forma interactiva, sin poner valores en comandos:
+
+```powershell
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GROQ_API_KEY
+npx wrangler secret put OPENROUTER_API_KEY
+```
+
+Configura solo los que vayas a utilizar. Cada proveedor también necesita modelos aprobados
+en la vista D1; una credencial por sí sola no los crea.
 
 ## 🧠 Catálogo de modelos IA
 
-El catálogo consultable se guarda en las tablas `catalogo_modelos_ia` y
-`estado_catalogo_modelos_ia` de D1. Antes del primer refresco, asegúrate de haber aplicado
-[`database/schema.sql`](database/schema.sql) desde `telegram-worker`, como se describe en
-[Configurar Cloudflare D1](#configurar-cloudflare-d1).
+`catalogo_modelos_ia` contiene hasta cinco modelos de chat verificados por proveedor.
+`estado_catalogo_modelos_ia` conserva el estado de la última corrida y la vista
+`cascada_modelos` ofrece solo modelos activos, gratuitos autorizados, con contexto de
+al menos 8.000 tokens y prueba exitosa. Tanto el Worker nuevo como `ai-fallback` usan
+la vista; las consultas ordenan explícitamente por prioridad. Los rangos 1–5 son únicos
+por proveedor. La fecha y latencia de prueba se guardan por modelo cuando existen, pero no
+son filtros de selección; el estado `passed` sigue siendo obligatorio.
 
-El proceso consulta los catálogos oficiales con `GEMINI_API_KEY`, `GROQ_API_KEY` y
-`OPENROUTER_API_KEY` tomados del entorno. Los catálogos de Google y Groq no informan precio
-ni cuota del plan, así que **no se consideran gratuitos por defecto** y no se usan para
-inferir hasta que sus IDs se incluyan explícitamente en `GEMINI_FREE_MODEL_IDS` o
-`GROQ_FREE_MODEL_IDS`, respectivamente. Verifica esos IDs contra la cuenta/plan antes de
-autorizarla; en Groq, la API de modelos no permite inferir si el uso queda dentro de una
-cuota gratuita. OpenRouter solo autoriza modelos texto→texto cuyo precio de entrada y
-salida el endpoint publica exactamente como cero. Nunca se fabrican entradas para llegar
-a diez si el proveedor devuelve menos modelos elegibles. D1 conserva como máximo los
-primeros 10 candidatos de texto por proveedor; `is_free=1` solo expresa la política de
-autorización anterior.
+El refresco consulta los catálogos de Google, Groq y OpenRouter, excluye modelos de voz,
+imagen, herramientas y especializados en árabe identificados por sus metadatos o ID,
+y conserva modelos multilingües. Puede omitir un modelo válido si su contexto no está
+informado o si el proveedor no ofrece metadatos suficientes para identificarlo.
+Google y Groq requieren IDs autorizados explícitamente en `GEMINI_FREE_MODEL_IDS` y
+`GROQ_FREE_MODEL_IDS` después de verificarlos con la cuenta y el plan. OpenRouter
+requiere precio publicado cero para entrada y salida. Una respuesta exitosa no demuestra
+gratuidad; **no hay respaldo automático a modelos de pago**.
+Estas listas se usan en el refresco local, no son secretos del Worker: sin ellas no se
+prueban modelos de Google o Groq y el reemplazo del catálogo puede dejar esos proveedores
+vacíos. Conservarlas configuradas si se desea usar esos proveedores tras el refresco.
 
-Ejemplo de política explícita para el proceso programado (IDs reales separados por coma;
-no incluir claves aquí):
+Para cada proveedor, el proceso prueba candidatos uno a uno hasta obtener cinco respuestas
+con texto o realizar diez pruebas; espera un segundo entre intentos y limita cada llamada
+a diez segundos. Ante 429 o error de autenticación deja de probar ese proveedor. Ordena
+los éxitos por latencia y desempata por ID, sin usar IA para decidir el ranking. Las
+pruebas confirman solo que se recibió texto en ese momento; no garantizan calidad ni
+disponibilidad futura. La fecha no caduca automáticamente. Se recomienda revisar manualmente
+cada 8–15 días; no se bloquea una ejecución anticipada ni se programa una automática.
 
-```text
-GEMINI_FREE_MODEL_IDS=<google-model-id>,<another-google-model-id>
-GROQ_FREE_MODEL_IDS=<groq-model-id>,<another-groq-model-id>
-```
+**El refresco reemplaza físicamente el catálogo de cada proveedor**, incluso cuando falla
+su descubrimiento; si no hay éxitos, ese proveedor queda vacío. Un modelo que falle en
+una llamada normal también se elimina, incluso por un 429 o error temporal. Esto puede
+dejar la cascada sin modelos y Telegram sin IA hasta un refresco manual exitoso. Antes
+de migrar o actualizar el D1 remoto, respalda las tablas del catálogo; no ejecutes dos
+refrescos simultáneos. Los errores se registran y una corrida parcial sale con error.
 
-Después de un primer refresco exitoso, configura el ranker IA únicamente con un modelo que
-ya esté activo y aprobado como gratuito en el catálogo:
-
-```text
-MODEL_RANKER_PROVIDER=google|groq|openrouter
-MODEL_RANKER_MODEL_ID=<exact-model-id-from-approved-catalog>
-```
-
-El ranker ordena por separado hasta 7 candidatos elegibles de cada proveedor según el uso
-de FacilitaCR: calidad en español, generación de texto fiable, contexto suficiente y coste
-publicado cuando esté disponible. La salida se valida contra los IDs recibidos. Guarda
-hasta 5 prioridades (1 = primera opción) y hasta 2 como standby; se permiten menos de 5
-prioridades. La inferencia intenta primero los rankeados y luego los standby. Sin un ranker
-explícito, aprobado y disponible, no se inventa una clasificación ni se elige por heurística:
-se preserva la prioridad anterior, las opciones nuevas quedan sin ranking y el resultado
-indica `ranking_status`. En un D1 vacío, se requiere un primer refresco de catálogo y una
-segunda ejecución con ranker configurado para crear la primera clasificación.
-
-Ejecuta el refresco manual desde la raíz del proyecto:
-
-```bash
-node ai-fallback/refresh-model-catalog.js
-```
-
-Para automatizarlo semanalmente, configura en AGY `/schedule` que ejecute ese comando
-desde la raíz, con las variables de entorno privadas disponibles y Wrangler autenticado.
-El script escribe en el D1 remoto `facilita-cr`; no se debe ejecutar hasta aplicar el
-esquema/migración y habilitar intencionalmente esa escritura. Para instalaciones existentes,
-aplica una sola vez:
+Para una instalación existente, aplica primero las migraciones anteriores indicadas en
+[Configurar Cloudflare D1](#configurar-cloudflare-d1) y, si aún no está aplicada, la
+migración de modelos verificados una sola vez:
 
 ```powershell
 cd telegram-worker
-npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml --file=..\database\migrations\20261124_ai_model_ranking.sql
+npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml --file=..\database\migrations\20261201_modelos_verificados.sql
 cd ..
 ```
 
-Para instalaciones que ya aplicaron la migración de ranking, aplica también una sola vez
-`database/migrations/20261124_model_eligibility.sql`. Esta restringe el rango a 1–5,
-convierte las prioridades anteriores 6–7 en standby y añade estado/error de funcionalidad.
-Una respuesta 404 o una respuesta vacía/malformada excluye ese modelo de futuras listas de
-ranking y standby; 429 se registra como límite temporal del proveedor, no como fallo
-permanente del modelo.
+La migración agrega la vista y columnas, pero no limpia el catálogo por sí sola. Después,
+antes de aplicar la nueva migración, respalda el catálogo y comprueba rangos duplicados
+activos con estado `passed`, incluso si les falta fecha:
 
 ```powershell
 cd telegram-worker
-npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml --file=..\database\migrations\20261124_model_eligibility.sql
+npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml --command="SELECT provider, priority_rank, COUNT(*) AS total FROM catalogo_modelos_ia WHERE active = 1 AND functional_status = 'passed' AND priority_rank IS NOT NULL GROUP BY provider, priority_rank HAVING COUNT(*) > 1"
 ```
 
-El Worker de Telegram no consulta los endpoints de proveedores: usa solo modelos Google
-aprobados en D1, primero rankeados y después standby. `/modelos` muestra ranking, standby,
-candidatos excluidos por falta de verificación gratuita o falla funcional y estado del
-ranker. `ai-fallback` aplica la misma selección y cachea el catálogo D1 por una hora.
+Si aparecen filas, revisa y resuelve los conflictos antes de continuar; no borres modelos
+sin verificar. Si no hay conflictos, aplica una sola vez la nueva migración y despliega
+solo después de configurar los secretos necesarios:
 
-El historial local se añade como JSONL a
-`ai-fallback/history/model-catalog-history.jsonl` (ruta excluida por `.gitignore`). Cada
-registro incluye fecha, proveedores, hasta 7 candidatos, evidencia de elegibilidad,
-prioridades/standby, estado de ranking/refresco y errores saneados; no guarda claves ni
-prompts. Se conservan las últimas 2,000 entradas en el mismo archivo.
+```powershell
+npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml --file=..\database\migrations\20261201_vista_modelos_sin_fechas.sql
+npx wrangler deploy
+cd ..
+```
 
-La cascada de inferencia conserva el orden Google → Groq → OpenRouter. Un modelo 404 se
-omite; un 429 y errores de autenticación saltan al siguiente proveedor; errores de
-solicitud 4xx no recuperables se detienen; fallas transitorias de red/5xx se reintentan
-una vez. Los registros incluyen proveedor, modelo, estado/código y acción de fallback,
-pero no credenciales ni contenido de solicitudes.
+Una base nueva usa el esquema oficial y no necesita estas migraciones. El refresco posterior
+reemplaza el catálogo; no es necesario ejecutarlo para aplicar la nueva vista.
+
+Ejecuta el refresco desde la raíz con Wrangler autenticado y las variables privadas
+configuradas:
+
+```powershell
+node .\ai-fallback\refresh-model-catalog.js
+```
+
+Las llamadas de prueba consumen cuota de los proveedores. El historial local
+`ai-fallback/history/model-catalog-history.jsonl` guarda fecha, pruebas, errores saneados,
+modelos seleccionados y resultado de escritura; conserva hasta 2.000 entradas y está
+excluido de Git. No guarda claves ni prompts.
+
+La cascada local y Telegram comparten el núcleo Google → Groq → OpenRouter; Telegram usa
+el binding D1 y los secretos del Worker. `/modelos` y la salida del refresco muestran
+último intento y último éxito por proveedor en hora de Costa Rica. El éxito exige una
+corrida completa; una corrida parcial conserva la fecha del último éxito completo.
+`/modelos` recomienda revisar desde los 8 días e indica si supera los 15. Un 429 o un
+fallo de autenticación detiene el proveedor; errores 4xx no recuperables detienen la
+solicitud, mientras que errores transitorios se reintentan una vez. No hay caché local
+de catálogo entre llamadas, para no reutilizar modelos eliminados por otro proceso.
+
+La comprobación manual `npm --prefix .\ai-fallback run check:manual` hace una llamada real,
+consume cuota y puede eliminar de D1 un modelo fallido. No es una prueba aislada.
 
 ## 💬 Comandos del Bot
 

@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS tipo_cambio_diario (
   compra REAL,
   venta REAL,
   fuente TEXT DEFAULT 'BCCR/AI',                  -- Origen del dato (BCCR o estimación IA)
+  fecha_fuente TEXT,
   actualizado_el TEXT DEFAULT (datetime('now'))
 );
 
@@ -116,11 +117,19 @@ CREATE TABLE IF NOT EXISTS catalogo_modelos_ia (
   ranking_status TEXT NOT NULL DEFAULT 'unranked',
   functional_status TEXT NOT NULL DEFAULT 'unknown',
   functional_error TEXT,
+  functional_latency_ms INTEGER,
+  functional_tested_at TEXT,
+  kind TEXT NOT NULL DEFAULT 'chat',
   PRIMARY KEY (provider, model_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_catalogo_modelos_ia_activos
   ON catalogo_modelos_ia (provider, active, supports_text, is_free, priority_rank, functional_status);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalogo_modelos_ia_rango_verificado
+  ON catalogo_modelos_ia (provider, priority_rank)
+  WHERE active = 1 AND functional_status = 'passed'
+    AND priority_rank IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS estado_catalogo_modelos_ia (
   provider TEXT PRIMARY KEY CHECK (provider IN ('google', 'groq', 'openrouter')),
@@ -141,6 +150,12 @@ CREATE VIEW IF NOT EXISTS ai_model_catalog AS
 
 CREATE VIEW IF NOT EXISTS ai_model_catalog_status AS
   SELECT * FROM estado_catalogo_modelos_ia;
+
+CREATE VIEW IF NOT EXISTS cascada_modelos AS
+  SELECT * FROM catalogo_modelos_ia
+  WHERE active = 1 AND supports_text = 1 AND is_free = 1 AND kind = 'chat'
+    AND context_length >= 8000 AND functional_status = 'passed'
+    AND priority_rank BETWEEN 1 AND 5;
 
 CREATE TABLE IF NOT EXISTS corridas_escaneo (
   id TEXT PRIMARY KEY,

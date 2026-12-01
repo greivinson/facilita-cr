@@ -9,7 +9,10 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "hunt:adidas": "node hunters/adidas.js"
+    "cdp:start": "node scripts/start-chrome-cdp.js",
+    "hunt:adidas": "node hunters/adidas.js",
+    "session:refresh": "node scripts/refresh-session.js",
+    "sizes:update": "node scripts/update-promo-sizes.js"
   },
   "keywords": [
     "deal-hunter",
@@ -21,6 +24,7 @@
   "author": "FacilitaCR",
   "license": "ISC",
   "dependencies": {
+    "playwright": "^1.65.1",
     "sharp": "^0.35.5"
   }
 }
