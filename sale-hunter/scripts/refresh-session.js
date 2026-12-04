@@ -65,13 +65,29 @@ async function refreshSession() {
 
     let response;
     try {
-      response = await page.goto(targetUrl.toString(), { waitUntil: 'networkidle' });
+      response = await page.goto(targetUrl.toString(), {
+        waitUntil: browserSession.connectedOverCdp ? 'domcontentloaded' : 'networkidle',
+      });
     } catch (err) {
       throw new Error(`No se pudo cargar la página configurada (${err.name}).`, { cause: err });
     }
     if (!response || response.status() !== 200) {
       throw new Error(
         `La navegación no devolvió HTTP 200 (${response?.status() ?? 'sin respuesta'}); session.json no se modificó.`
+      );
+    }
+
+    try {
+      await page.waitForFunction(
+        () => (document.body?.innerText.length ?? 0) > 0,
+        null,
+        { timeout: 30_000 }
+      );
+    } catch (err) {
+      if (err.name !== 'TimeoutError') throw err;
+      throw new Error(
+        'La página no mostró contenido visible en 30 segundos; session.json no se modificó.',
+        { cause: err }
       );
     }
 
@@ -93,7 +109,7 @@ async function refreshSession() {
 
     let rawBuildId = pageData.buildId;
     if (typeof rawBuildId !== 'string' || !rawBuildId.trim()) {
-      const html = await response.text();
+      const html = await page.content();
       rawBuildId =
         html.match(/"buildId"\s*:\s*"([a-zA-Z0-9_-]+)"/)?.[1] ??
         html.match(/\/_next\/static\/([a-zA-Z0-9_-]+)\/_buildManifest\.js/)?.[1];

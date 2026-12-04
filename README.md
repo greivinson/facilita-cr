@@ -291,16 +291,21 @@ consulta no necesita IA. Las fotos no se utilizan para buscar productos.
 
 ### Sale Hunter de Adidas
 
-Hay dos formas de ejecutarlo. `npm run hunt:adidas` ejecuta la prueba independiente del provider
-(10% de descuento mínimo, una página) y guarda el manifiesto; no sincroniza ofertas, pero sí
-registra fallos de sesión/HTTP en D1.
-Para la corrida orquestada con configuración y sincronización a D1, ejecuta desde la raíz:
+**Orden de ejecución:** primero actualiza la sesión (`npm run session:refresh`, genera
+`session.json`) y después ejecuta el hunter (`npm start`). Sin un `session.json` válido el
+hunter falla y registra el fallo en D1.
 
 ```powershell
 cd sale-hunter
+npm run session:refresh
 npm start
 cd ..
 ```
+
+Hay dos formas de ejecutar el hunter. `npm start` es la corrida orquestada con configuración y
+sincronización a D1. `npm run hunt:adidas` ejecuta la prueba independiente del provider
+(10% de descuento mínimo, una página) y guarda el manifiesto; no sincroniza ofertas, pero sí
+registra fallos de sesión/HTTP en D1.
 
 Para una consulta independiente:
 
@@ -326,25 +331,30 @@ $env:ADIDAS_SESSION_URL = 'https://www.adidas.com/us/sale'
 npm run session:refresh
 ```
 
-El script espera `networkidle`, requiere HTTP 200 y contenido visible, y solo entonces reemplaza
-el JSON; incluye el `buildId` solo si la página lo expone. Si falla, conserva el archivo previo.
+El script espera `networkidle` (o `domcontentloaded` con CDP), requiere HTTP 200 y espera
+hasta 30 segundos adicionales por contenido visible antes de reemplazar el JSON; incluye el
+`buildId` solo si la página lo expone. Si falla, conserva el archivo previo.
 El `Referer` guardado es la URL final sin credenciales, query ni fragmento; no se copian cookies
 ni estado del navegador.
 
 Por defecto, el hunter y `session:refresh` abren Chrome con un perfil persistente en
 `.browser-profile` (personalizable con `BROWSER_PROFILE_DIR`) y cierran ese contexto al terminar.
-Para iniciar Chrome con depuración remota en `127.0.0.1:9222` y el perfil separado
-`C:\chrome-debug`, ejecuta:
+Para usar Chrome con depuración remota en `127.0.0.1:9222` y el perfil separado
+`C:\chrome-debug`, agrega `CDP_ENDPOINT=http://127.0.0.1:9222` a `sale-hunter\.env`.
+El archivo es local y está excluido de Git; no reemplaza variables ya definidas en la
+terminal. Luego ejecuta:
 
 ```powershell
 cd sale-hunter
 npm run cdp:start
 # Inicia sesión en Adidas en la ventana abierta, si corresponde.
-$env:CDP_ENDPOINT = 'http://127.0.0.1:9222'
+npm run session:refresh
 npm start
-# Para volver al perfil persistente administrado por Sale Hunter:
-Remove-Item Env:CDP_ENDPOINT
 ```
+
+Para volver al perfil persistente administrado por Sale Hunter, elimina `CDP_ENDPOINT`
+de `sale-hunter\.env` y, si también está definida en la terminal, ejecuta
+`Remove-Item Env:CDP_ENDPOINT`.
 
 El comando reutiliza un Chrome CDP que ya responde en ese puerto; no sustituye ni cierra el
 navegador existente. Inicia sesión manualmente en ese perfil si corresponde. Chrome puede exigir un directorio
@@ -455,7 +465,7 @@ Para verificar las tallas aún desconocidas de un manifiesto existente y actuali
 observaciones históricas, desde `sale-hunter`:
 
 ```powershell
-$env:CDP_ENDPOINT = 'http://127.0.0.1:9222'
+# Con CDP_ENDPOINT configurado en sale-hunter\.env:
 npm run sizes:update -- "C:\ruta\promos.json"
 # Opcional: empezar por un producto del manifiesto.
 npm run sizes:update -- "C:\ruta\promos.json" --first IE0552
