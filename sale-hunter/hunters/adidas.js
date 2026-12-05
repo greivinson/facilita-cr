@@ -8,9 +8,7 @@
  *  - Las imagenes no se descargan; se exportan sus URLs oficiales.
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
 import { launchBrowserContext } from '../shared/browser.js';
 import { writeFailureLog } from '../failure-logger.js';
 import { syncHuntedDeals } from '../../shared/d1.js';
@@ -20,7 +18,7 @@ import {
   saleHunterHttpClient,
 } from './http-client.js';
 import { loadAdidasSession } from './session-config.js';
-import { costaRicaDate } from '../../shared/date.js';
+import { exportDailyPromos } from './promo-manifest.js';
 
 const DEFAULT_MAX_PAGES = 4;
 const DEFAULT_SIZE_CHECK_LIMIT = 30;
@@ -820,72 +818,18 @@ async function loadVisibleCatalog({ pageLimit, saleUrl = DEFAULT_SALE_URL }) {
   }
 }
 
-function localDateStamp(date) {
-  return costaRicaDate(date);
-}
-
 /**
  * Guarda un manifiesto de las mejores ofertas y sus URLs oficiales, sin copiar imagenes.
  */
 export async function exportAdidasDailyPromos(
   deals,
-  {
-    rootDirectory = DEFAULT_EXPORT_ROOT,
-    date = new Date(),
-    limit = DEFAULT_SIZE_CHECK_LIMIT,
-    scanRunId = randomUUID(),
-    scanMeta = deals.meta || {},
-  } = {}
+  options = {}
 ) {
-  const outputDirectory = path.join(rootDirectory, 'adidas', localDateStamp(date));
-  const outputFile = path.join(outputDirectory, 'promos.json');
-  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : DEFAULT_SIZE_CHECK_LIMIT;
-  const promos = deals.slice(0, safeLimit).map((deal) => ({
-    id: deal.id,
-    title: deal.title,
-    category: deal.category,
-    productUrl: deal.url,
-    imageUrl: deal.image || null,
-    originalPriceUsd: deal.originalPriceUsd,
-    salePriceUsd: deal.salePriceUsd,
-    discountPercentage: deal.discountPercentage,
-    membersOnly: deal.membersOnly,
-    sizes: deal.sizes,
-    sizeVariants: deal.sizeVariants || [],
-    sizesChecked: deal.sizesChecked,
-    ...(deal.sizesChecked ? { sizesCheckedAt: deal.sizesCheckedAt, sizesSource: deal.sizesSource } : {}),
-  }));
-  const scanStatus = {
-    status: scanMeta.blocked
-      ? scanMeta.challengeDetected ? 'verificacion_requerida' : 'bloqueada'
-      : scanMeta.error || scanMeta.failures?.length
-        ? 'incompleta'
-        : 'completada',
-    blockedStatus: scanMeta.blockedStatus ?? null,
-    challengeDetected: scanMeta.challengeDetected ?? false,
-    accessDenied: scanMeta.accessDenied ?? false,
-    errorCode: scanMeta.errorCode ?? null,
-    pagesScanned: scanMeta.pagesScanned ?? 0,
-    sizesChecked: scanMeta.sizesChecked ?? 0,
-    error: scanMeta.error ?? null,
-    failures: scanMeta.failures ?? [],
-  };
-
-  await mkdir(outputDirectory, { recursive: true });
-  await writeFile(
-    outputFile,
-    `${JSON.stringify({
-      manifestVersion: 1,
-      scanRunId,
-      generatedAt: date.toISOString(),
-      provider: 'Adidas',
-      market: 'US',
-      scanStatus,
-      promos,
-    }, null, 2)}\n`,
-    'utf8'
-  );
-  return outputFile;
+  return exportDailyPromos(deals, {
+    ...options,
+    rootDirectory: options.rootDirectory === undefined ? DEFAULT_EXPORT_ROOT : options.rootDirectory,
+    provider: 'Adidas',
+  });
 }
 
 /**

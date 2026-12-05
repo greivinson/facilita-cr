@@ -93,8 +93,11 @@ export function createHttpClient({
     if (remaining > 0) await sleepImpl(remaining);
   }
 
-  async function request(url, { headers = {}, readBody = (response) => response.text() } = {}) {
+  async function request(url, { headers = {}, method = 'GET', body, readBody = (response) => response.text() } = {}) {
     const targetUrl = new URL(url).toString();
+    if (!['GET', 'POST'].includes(method) || (method === 'GET' && body !== undefined)) {
+      throw new TypeError('Metodo o cuerpo de solicitud no valido.');
+    }
     const requestHeaders = new Headers(headers);
     if (requestHeaders.has('cookie')) {
       throw new TypeError('El cliente no acepta ni persiste cookies de navegador.');
@@ -107,6 +110,8 @@ export function createHttpClient({
     try {
       const response = await fetchImpl(targetUrl, {
         headers: requestHeaders,
+        method,
+        body,
         signal: controller.signal,
         credentials: 'omit',
       });
@@ -118,16 +123,16 @@ export function createHttpClient({
       }
 
       const contentType = response.headers.get('content-type') || '';
-      const body = /text\/html/i.test(contentType)
+      const responseBody = /text\/html/i.test(contentType)
         ? await response.text()
         : await readBody(response);
       lastRequestCompletedAt = Date.now();
       if (
         /text\/html/i.test(contentType) &&
-        typeof body === 'string' &&
-        CHALLENGE_PATTERN.test(body)
+        typeof responseBody === 'string' &&
+        CHALLENGE_PATTERN.test(responseBody)
       ) {
-        const diagnostic = responseDiagnostics(response, targetUrl, body);
+        const diagnostic = responseDiagnostics(response, targetUrl, responseBody);
         console.error('⛔ Se detecto una pagina de verificacion. Sale Hunter se detiene; no automatiza la validacion.');
         throw new HttpAccessDeniedError('Se detecto una pagina de verificacion del sitio.', {
           url: diagnostic.url,
@@ -137,7 +142,7 @@ export function createHttpClient({
         });
       }
 
-      return { response, body, diagnostic: null };
+      return { response, body: responseBody, diagnostic: null };
     } catch (err) {
       if (err instanceof HttpRequestError) throw err;
       throw new HttpRequestError(`Fallo de solicitud HTTP: ${err.message}`, {

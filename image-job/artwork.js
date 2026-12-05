@@ -154,6 +154,8 @@ export async function generateArtworks({
         provider: manifest.provider, market: manifest.market, id: promo.id, title: promo.title, category: promo.category || '',
         originalPriceUsd: promo.originalPriceUsd, salePriceUsd: promo.salePriceUsd,
         discountPercentage: promo.discountPercentage, sizesChecked: promo.sizesChecked, sizes: promo.sizes,
+        ...(manifest.provider?.toLowerCase() === 'nike' && promo.sizesSource === 'pagina'
+          ? { sizesSource: 'pagina' } : {}),
         priceCrc, tipoCambioCrc: rate, branding: artworkSettings.branding,
         originalHash: hash(imageBytes), templateHash: hash(artworkSettings.template),
         renderVersion: RENDER_VERSION, copyVersion: COPY_VERSION,
@@ -179,7 +181,11 @@ export async function generateArtworks({
         copyData = await copy(promo);
         const discount = `Descuento registrado: ${promo.discountPercentage}%`;
         const verifiedSizes = promo.sizesChecked ? promo.sizes : [];
-        const sizes = verifiedSizes.length ? 'Tallas disponibles:' : 'Consultar tallas';
+        const sizes = verifiedSizes.length
+          ? manifest.provider?.toLowerCase() === 'nike' && promo.sizesSource === 'pagina'
+            ? 'Tallas visibles:'
+            : 'Tallas disponibles:'
+          : 'Consultar tallas';
         const fields = {
           ...artworkSettings.branding,
           provider: manifest.provider, title: promo.title, phrase: copyData.phrase,

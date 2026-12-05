@@ -11,7 +11,7 @@ Los costos y límites dependen de los planes vigentes de Cloudflare y de cada pr
 ## 🏗️ Arquitectura
 
 ```text
-Adidas US
+Adidas US y Nike US
    │ catálogo y disponibilidad
    ▼
 Sale Hunter ──────► promos.json local ──────► Job de imágenes
@@ -27,7 +27,7 @@ Cloudflare D1 ──────────┘                               pe
    └──► Worker de Telegram: consultas, pedidos y configuración; misma cascada IA
 ```
 
-Solo Adidas está conectado al orquestador actual; otros proveedores no deben asumirse
+Adidas y Nike están conectados al orquestador; otros proveedores no deben asumirse
 implementados. El hunter, el job de imágenes y el refresco del catálogo son procesos locales
 separados. No hay un encadenamiento ni un horario automático configurado en el repositorio:
 se ejecutan manualmente o mediante un programador externo. El Worker recibe mensajes por
@@ -35,13 +35,12 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 
 ### Flujo de ofertas y persistencia
 
-1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) carga el archivo local de
-   sesión y consulta la configuración operativa en D1; [`hunters/adidas.js`](sale-hunter/hunters/adidas.js)
-   consulta Adidas US con Playwright, filtra y ordena ofertas y verifica tallas de las
-   mejores candidatas. Durante la misma búsqueda elimina IDs de producto repetidos.
-   Solo consulta Adidas; no descarga imágenes.
+1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) consulta la configuración
+   operativa en D1 y ejecuta Adidas y Nike por separado. Adidas usa sesión local y Playwright;
+   Nike consulta sus API públicas. Ambos filtran y ordenan ofertas, eliminan IDs repetidos y
+   verifican tallas de las mejores candidatas. No descargan imágenes.
 2. **Archivo local.** El orquestador escribe hasta 30 promociones con precios, tallas,
-   enlaces, `scanRunId` y estado en `<raíz>\adidas\YYYY-MM-DD\promos.json`, usando la
+   enlaces, `scanRunId` y estado en `<raíz>\<tienda>\YYYY-MM-DD\promos.json`, usando la
    fecha de Costa Rica. La ruta diaria es compartida por las corridas del mismo día, por
    lo que una corrida posterior reemplaza el manifiesto anterior. El archivo incluye URLs,
    no las fotos.
@@ -49,7 +48,7 @@ webhook y comparte D1, pero no inicia esos procesos locales.
    incluidas en el manifiesto. `ofertas` mantiene el snapshot por tienda e ID externo;
    sus triggers registran el inicio y los cambios de precio en `ofertas_historial_precios`.
    `corridas_escaneo` conserva el estado de cada corrida; `productos_tienda` identifica el
-   producto por proveedor, mercado e ID externo; `variantes_producto` guarda tallas y SKU;
+   producto por proveedor, mercado e ID externo; `variantes_producto` guarda tallas, SKU y GTIN;
    y `observaciones_producto` guarda precios y disponibilidad por corrida y producto.
    El precio no forma parte de la identidad del producto.
 4. **Conciliación.** Después de sincronizar, [`promo-reconciliation.js`](sale-hunter/promo-reconciliation.js)
@@ -62,12 +61,12 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 El manifiesto se escribe antes de sincronizar y conciliar D1; archivo y base de datos no
 comparten una transacción. Los errores se registran y la corrida puede quedar incompleta;
 consulta el estado y los reportes antes de continuar. La ejecución independiente
-`hunt:adidas` no sincroniza ni concilia las promociones; ver
-[Sale Hunter de Adidas](#sale-hunter-de-adidas).
+`hunt:adidas` y `hunt:nike` no sincronizan ni concilian las promociones; ver
+[Sale Hunter de Adidas](#sale-hunter-de-adidas) y [Sale Hunter de Nike](#sale-hunter-de-nike).
 
 ### Flujo de imágenes y diseños
 
-[`image-job/`](image-job) se ejecuta después y no vuelve a escanear el catálogo de Adidas:
+[`image-job/`](image-job) se ejecuta después y no vuelve a escanear los catálogos:
 
 1. `download` recibe un manifiesto explícito y usa
    [`image-downloader.js`](sale-hunter/image-downloader.js) para descargar y convertir
@@ -125,6 +124,7 @@ facilita-cr/
 │   └── package.json              # Wrangler local
 ├── sale-hunter/
 │   ├── hunters/adidas.js         # Búsqueda PLP, precios y disponibilidad
+│   ├── hunters/nike.js           # Catálogo público y disponibilidad por GTIN
 │   ├── scripts/refresh-session.js # Actualiza buildId/cabeceras con navegador visible
 │   ├── image-downloader.js       # Descarga y conversión individual/en lote
 │   ├── index.js                  # Orquestación y sincronización D1
@@ -150,7 +150,6 @@ facilita-cr/
 │   ├── exchange-rate.js          # Tipo de cambio de Hacienda y persistencia
 │   ├── pricing.js                # Cálculo del precio estimado en CRC
 │   └── model-catalog.js          # Selección compartida de modelos IA
-├── schema.sql                    # Esquema reducido anterior; no sustituye al oficial
 ├── .env.example                  # Plantilla sin credenciales
 ├── .nvmrc                        # Versión local recomendada: 22.23.5
 └── README.md
@@ -214,8 +213,7 @@ npx wrangler d1 execute facilita-cr --remote --config=..\database\wrangler.toml 
 ```
 
 `database/schema.sql` es el esquema completo que usa Sale Hunter y la tabla de modelos IA.
-El [`schema.sql`](schema.sql) de la raíz es un esquema reducido con otra forma de historial de
-ofertas; no lo mezcles con el esquema oficial ni lo uses como reemplazo de `database/schema.sql`.
+Los comandos `db:init` y `db:local` de `telegram-worker` también usan este esquema.
 
 Para instalaciones existentes, aplica una sola vez las migraciones en orden:
 `20261124_ai_model_ranking.sql`, `20261124_model_eligibility.sql` y, al final,
@@ -292,8 +290,9 @@ consulta no necesita IA. Las fotos no se utilizan para buscar productos.
 ### Sale Hunter de Adidas
 
 **Orden de ejecución:** primero actualiza la sesión (`npm run session:refresh`, genera
-`session.json`) y después ejecuta el hunter (`npm start`). Sin un `session.json` válido el
-hunter falla y registra el fallo en D1.
+`session.json`) y después ejecuta el hunter. `npm start` ejecuta Adidas y Nike; para ejecutar
+solo Adidas usa `npm start -- --store=adidas`. Sin un `session.json` válido Adidas falla y
+registra el fallo en D1, pero Nike puede continuar.
 
 ```powershell
 cd sale-hunter
@@ -302,8 +301,8 @@ npm start
 cd ..
 ```
 
-Hay dos formas de ejecutar el hunter. `npm start` es la corrida orquestada con configuración y
-sincronización a D1. `npm run hunt:adidas` ejecuta la prueba independiente del provider
+`npm start` es la corrida orquestada con configuración y sincronización a D1.
+`npm run hunt:adidas` ejecuta la prueba independiente del provider
 (10% de descuento mínimo, una página) y guarda el manifiesto; no sincroniza ofertas, pero sí
 registra fallos de sesión/HTTP en D1.
 
@@ -461,7 +460,7 @@ Si la sincronización o conciliación falla, se registra el error y el comando t
 distinto de cero. D1 y el archivo no forman una transacción conjunta: si falla la escritura del
 archivo después de reparar D1, se puede reintentar sin duplicar la reparación.
 
-Para verificar las tallas aún desconocidas de un manifiesto existente y actualizar sus
+Para verificar las tallas aún desconocidas de un manifiesto Adidas existente y actualizar sus
 observaciones históricas, desde `sale-hunter`:
 
 ```powershell
@@ -491,6 +490,41 @@ La operación modifica D1 si hay registros recuperables y actualiza el manifiest
 ejecutes otra corrida que escriba el mismo archivo diario simultáneamente: la comprobación de
 cambio de corrida no es un bloqueo entre procesos. La ejecución independiente `hunt:adidas`
 no sincroniza ni concilia promociones.
+
+### Sale Hunter de Nike
+
+Desde `sale-hunter`, ejecuta ambas tiendas con `npm start` o solo Nike con:
+
+```powershell
+# Para permitir el respaldo de tallas en la página, configura CDP_ENDPOINT
+# en sale-hunter\.env e inicia Chrome si no está abierto:
+npm run cdp:start
+npm start -- --store=nike
+# Ejemplo: acotar colecciones, páginas por colección y consultas de tallas.
+npm start -- --store=nike --nike-collections=cyber,mens-sale-best --nike-pages=2 --nike-size-checks=10
+```
+
+Nike no necesita `session.json`. Por defecto consulta `cyber`, `mens-sale-best`,
+`womens-best` y `mens-best`, hasta 4 páginas de 24 por colección, y verifica las
+tallas de hasta 30 ofertas. `--nike-pages` acepta 1–100 y `--nike-size-checks` 0–1000;
+`--min-discount=10` configura el descuento mínimo para las tiendas seleccionadas.
+Las API de Nike son externas y pueden cambiar. Ante un cruce de tallas incompleto, el
+hunter consulta la página pública mediante CDP; si CDP no está disponible o el contenido
+no es confiable, registra el fallo y conserva las tallas desconocidas. Un bloqueo o
+verificación detiene Nike, sin intentar evadirlo. El perfil de Chrome puede enviar sus
+cookies normales a Nike; no se copian al manifiesto.
+Las tallas con `sizesSource: "pagina"` son solo las visibles y habilitadas; la página
+podría no mostrar todas las variantes. El diseño las identifica como tallas visibles y
+no se marcan como agotadas las variantes anteriores que no aparecen.
+Los códigos promocionales se guardan como texto informativo, sin aplicarlos al precio.
+
+La corrida escribe hasta 30 promociones en `<raíz>\nike\YYYY-MM-DD\promos.json` y
+sincroniza y concilia D1 con un ID propio. Configura `NIKE_EXPORT_DIR` o
+`FACILITA_EXPORT_DIR` para cambiar la raíz; usa la misma raíz en `image-job`.
+`npm run hunt:nike` consulta una página por colección y verifica hasta 30 tallas, pero
+no sincroniza ni concilia D1. Ambos comandos escriben en la misma ruta diaria: una
+corrida posterior reemplaza el manifiesto anterior. `sizes:update` solo admite
+manifiestos de Adidas.
 
 ### Downloader de imágenes
 
@@ -753,8 +787,7 @@ consume cuota y puede eliminar de D1 un modelo fallido. No es una prueba aislada
 
 El esquema oficial usado por la aplicación está en
 [`database/schema.sql`](database/schema.sql); los cambios evolutivos están en
-[`database/migrations/`](database/migrations/). El `schema.sql` de la raíz conserva un esquema
-reducido anterior y no sustituye al esquema oficial.
+[`database/migrations/`](database/migrations/).
 
 Tablas principales: `pedidos`, `ofertas`, `ofertas_historial_precios`,
 `corridas_escaneo`, `productos_tienda`, `variantes_producto`, `observaciones_producto`,

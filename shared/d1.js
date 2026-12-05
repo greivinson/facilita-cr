@@ -100,6 +100,14 @@ export async function syncHuntedDeals(
   if (!['completada', 'fallida'].includes(scanStatus)) {
     throw new Error('scanStatus debe ser completada o fallida.');
   }
+  const hasGtins = deals.some((deal) =>
+    Array.isArray(deal.sizeVariants) && deal.sizeVariants.some((variant) => variant?.gtin));
+  if (hasGtins) {
+    const columns = await executeSql("PRAGMA table_info('variantes_producto')");
+    if (!columns.some((column) => column.name === 'gtin')) {
+      throw new Error('La base D1 no tiene la columna variantes_producto.gtin; revisa las migraciones.');
+    }
+  }
   const statements = [
     `INSERT INTO corridas_escaneo (id, proveedor, mercado, iniciado_el, estado, total_productos)
      VALUES (${quoteSql(runId)}, ${quoteSql(providerKey)}, ${quoteSql(marketKey)}, datetime('now'), 'iniciada', ${deals.length})
@@ -235,12 +243,15 @@ export async function syncHuntedDeals(
       if (!variant?.size) continue;
       const sizeSql = quoteSql(variant.size);
       const skuSql = variant.sku ? quoteSql(variant.sku) : 'NULL';
+      const gtinColumn = hasGtins ? ', gtin' : '';
+      const gtinValue = hasGtins ? `, ${variant.gtin ? quoteSql(variant.gtin) : 'NULL'}` : '';
+      const gtinUpdate = hasGtins ? 'gtin = COALESCE(excluded.gtin, variantes_producto.gtin),' : '';
       const variantDetails = quoteSql(JSON.stringify({ stock: variant.stock ?? null }));
       statements.push(`
         INSERT INTO variantes_producto (
-          producto_id, variante_id_tienda, sku, talla, color, disponible, detalles_json
+          producto_id, variante_id_tienda, sku${gtinColumn}, talla, color, disponible, detalles_json
         )
-        SELECT id, ${skuSql}, ${skuSql}, ${sizeSql}, '', 1, ${variantDetails}
+        SELECT id, ${skuSql}, ${skuSql}${gtinValue}, ${sizeSql}, '', 1, ${variantDetails}
         FROM productos_tienda
         WHERE proveedor = ${proveedorSql}
           AND mercado = ${mercadoSql}
@@ -248,6 +259,7 @@ export async function syncHuntedDeals(
         ON CONFLICT(producto_id, talla, color) DO UPDATE SET
           variante_id_tienda = COALESCE(excluded.variante_id_tienda, variantes_producto.variante_id_tienda),
           sku = COALESCE(excluded.sku, variantes_producto.sku),
+          ${gtinUpdate}
           detalles_json = excluded.detalles_json,
           disponible = 1;
       `.trim());

@@ -4,6 +4,7 @@
  */
 
 import { exportAdidasDailyPromos, huntAdidasDeals } from './hunters/adidas.js';
+import { exportNikeDailyPromos, huntNikeDeals, NIKE_COLLECTION_NAMES } from './hunters/nike.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -38,7 +39,7 @@ function summarizeResponse(response) {
 /**
  * Caza ofertas de todas las tiendas configuradas y las sincroniza con Cloudflare D1
  */
-export async function runSaleHunter(options = {}, dependencies = {}) {
+async function runAdidasHunter(options = {}, dependencies = {}) {
   const loadSession = dependencies.loadSession ?? loadAdidasSession;
   const getSettings = dependencies.getSettings ?? getOperationalSettings;
   const huntDeals = dependencies.huntDeals ?? huntAdidasDeals;
@@ -307,9 +308,154 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   return results;
 }
 
+async function runNikeHunter(options = {}, dependencies = {}) {
+  const getSettings = dependencies.getSettings ?? getOperationalSettings;
+  const huntDeals = dependencies.huntNikeDeals ?? huntNikeDeals;
+  const exportManifest = dependencies.exportNikeManifest ?? exportNikeDailyPromos;
+  const persistScan = dependencies.persistScan ?? syncHuntedDeals;
+  const reconcileManifest = dependencies.reconcileManifest ?? reconcilePromoManifest;
+  const logFailure = dependencies.logFailure ?? writeFailureLog;
+  const scanRunId = randomUUID();
+  const results = { timestamp: new Date().toISOString(), scanRunId, errors: [], stores: {} };
+
+  try {
+    const config = await getSettings();
+    const deals = await huntDeals({
+      minDiscount: options.minDiscount ?? 10,
+      maxPages: options.nikeMaxPages ?? 4,
+      maxSizeChecks: options.nikeMaxSizeChecks ?? 30,
+      collections: options.nikeCollections,
+    });
+    const meta = deals.meta ?? {};
+    results.scan = {
+      provider: 'Nike',
+      blocked: meta.blocked === true,
+      blockedStatus: meta.blockedStatus ?? null,
+      challengeDetected: meta.challengeDetected === true,
+      pagesScanned: meta.pagesScanned ?? 0,
+      sizesChecked: meta.sizesChecked ?? 0,
+      error: meta.error ?? null,
+      failures: meta.failures ?? [],
+    };
+    for (const failure of meta.failures ?? []) {
+      results.errors.push({ step: `nike-${failure.stage}`, hunter: 'Nike', ...failure });
+    }
+    if (meta.error && !meta.failures?.length) {
+      results.errors.push({ step: 'nike-scan', hunter: 'Nike', message: meta.error });
+    }
+    results.stores.nike = deals.map((deal) => ({
+      ...deal,
+      totalCrcEstimado: calculatePriceCRC(deal.salePriceUsd, config),
+    }));
+    try {
+      results.manifestPath = await exportManifest(results.stores.nike, { scanRunId, scanMeta: meta });
+      console.log(`🖼️ Manifiesto Nike: ${results.manifestPath}`);
+    } catch (error) {
+      results.errors.push({ step: 'nike-manifest', hunter: 'Nike', message: error.message });
+      console.error('❌ No se pudo guardar el manifiesto Nike:', error.message);
+    }
+    try {
+      await persistScan(results.stores.nike, {
+        scanRunId, provider: 'Nike', market: 'US',
+        scanStatus: meta.blocked || meta.error || meta.failures?.length ? 'fallida' : 'completada',
+        scanDetails: results.scan,
+      });
+      if (results.manifestPath) {
+        try {
+          results.reconciliation = await reconcileManifest(results.manifestPath, { expectedScanRunId: scanRunId });
+        } catch (error) {
+          results.errors.push({ step: 'nike-reconciliation', hunter: 'Nike', message: error.message });
+          console.error('❌ No se pudo conciliar Nike:', error.message);
+        }
+      }
+    } catch (error) {
+      results.errors.push({ step: 'nike-database', hunter: 'Nike', message: error.message });
+      console.error('❌ No se pudo sincronizar Nike con D1:', error.message);
+    }
+    console.log(`Nike: ${deals.length} ofertas; ${meta.sizesChecked ?? 0} con tallas verificadas.`);
+  } catch (error) {
+    results.errors.push({ step: 'nike-scan', hunter: 'Nike', message: error.message });
+    console.error('❌ Error en Nike Hunter:', error.message);
+  }
+  try {
+    results.failureLogPath = await logFailure({
+      scanRunId, startedAt: results.timestamp,
+      failures: results.errors.map((error) => ({ ...error, stage: error.step })),
+    });
+    if (results.failureLogPath) console.error(`📝 Log de Nike: ${results.failureLogPath}`);
+  } catch (error) {
+    results.errors.push({ step: 'nike-failure-log', hunter: 'Nike', message: error.message });
+    console.error('❌ No se pudo guardar el log de Nike:', error.message);
+  }
+  return results;
+}
+
+export async function runSaleHunter(options = {}, dependencies = {}) {
+  const store = options.store ?? 'all';
+  if (!['all', 'adidas', 'nike'].includes(store)) throw new TypeError('Tienda inválida: use all, adidas o nike.');
+  const runs = {};
+  const runStore = async (name, runner) => {
+    try {
+      return await runner(options, dependencies);
+    } catch (error) {
+      console.error(`❌ Falló ${name}:`, error.message);
+      const failed = {
+        timestamp: new Date().toISOString(), scanRunId: randomUUID(), stores: {},
+        errors: [{ step: `${name}-unexpected`, hunter: name, message: error.message }],
+      };
+      try {
+        failed.failureLogPath = await (dependencies.logFailure ?? writeFailureLog)({
+          scanRunId: failed.scanRunId,
+          startedAt: failed.timestamp,
+          failures: [{ hunter: name, stage: 'unexpected', message: error.message }],
+        });
+      } catch (logError) {
+        failed.errors.push({ step: `${name}-failure-log`, hunter: name, message: logError.message });
+        console.error(`❌ No se pudo guardar el log de ${name}:`, logError.message);
+      }
+      return failed;
+    }
+  };
+  if (store !== 'nike') runs.adidas = await runStore('adidas', runAdidasHunter);
+  if (store !== 'adidas') runs.nike = await runStore('nike', runNikeHunter);
+  if (store !== 'all') return runs[store];
+  return {
+    timestamp: runs.adidas.timestamp,
+    scanRunId: runs.adidas.scanRunId,
+    scan: runs.adidas.scan,
+    manifestPath: runs.adidas.manifestPath,
+    stores: { ...runs.adidas.stores, ...runs.nike.stores },
+    errors: [...runs.adidas.errors, ...runs.nike.errors],
+    runs,
+  };
+}
+
+function parseArguments(args) {
+  const options = {};
+  for (const arg of args) {
+    const [key, value, ...extra] = arg.split('=');
+    if (extra.length || !value) throw new TypeError(`Opción inválida: ${arg}`);
+    if (key === '--store' && ['all', 'adidas', 'nike'].includes(value)) options.store = value;
+    else if (key === '--nike-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.nikeMaxPages = Number(value);
+    } else if (key === '--nike-size-checks' && /^\d+$/.test(value) && Number(value) <= 1000) {
+      options.nikeMaxSizeChecks = Number(value);
+    } else if (key === '--nike-collections') {
+      options.nikeCollections = value.split(',');
+      if (new Set(options.nikeCollections).size !== options.nikeCollections.length ||
+          options.nikeCollections.some((name) => !NIKE_COLLECTION_NAMES.includes(name))) {
+        throw new TypeError(`Colecciones Nike inválidas: ${value}`);
+      }
+    } else if (key === '--min-discount' && /^\d+(?:\.\d+)?$/.test(value) && Number(value) <= 100) {
+      options.minDiscount = Number(value);
+    } else throw new TypeError(`Opción inválida: ${arg}`);
+  }
+  return options;
+}
+
 // Ejecución directa si se llama con `node index.js`
 if (process.argv[1]?.endsWith('index.js')) {
-  runSaleHunter()
+  Promise.resolve().then(() => runSaleHunter(parseArguments(process.argv.slice(2))))
     .then((results) => {
       if (results.errors.length > 0) process.exitCode = 1;
     })
