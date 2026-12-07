@@ -10,6 +10,7 @@ export async function exportDailyPromos(deals, {
   limit = 30,
   scanRunId = randomUUID(),
   scanMeta = deals.meta || {},
+  categorySummary,
 } = {}) {
   const outputDirectory = path.join(rootDirectory, provider.toLowerCase(), costaRicaDate(date));
   const outputFile = path.join(outputDirectory, 'promos.json');
@@ -29,6 +30,10 @@ export async function exportDailyPromos(deals, {
     sizesChecked: deal.sizesChecked,
     ...(deal.sizesChecked ? { sizesCheckedAt: deal.sizesCheckedAt, sizesSource: deal.sizesSource } : {}),
     ...(provider === 'Nike' && deal.badge ? { badge: deal.badge } : {}),
+    ...(provider === 'Simon' ? {
+      productId: deal.productId, productBrand: deal.productBrand, color: deal.color,
+      ...(deal.categoryGroup ? { categoryGroup: deal.categoryGroup } : {}),
+    } : {}),
   }));
   const scanStatus = {
     status: scanMeta.blocked
@@ -44,6 +49,7 @@ export async function exportDailyPromos(deals, {
     sizesChecked: scanMeta.sizesChecked ?? 0,
     error: scanMeta.error ?? null,
     failures: scanMeta.failures ?? [],
+    ...(provider === 'Simon' ? { sizeWarnings: scanMeta.sizeWarnings ?? [] } : {}),
   };
   await mkdir(outputDirectory, { recursive: true });
   await writeFile(outputFile, `${JSON.stringify({
@@ -53,6 +59,7 @@ export async function exportDailyPromos(deals, {
     provider,
     market: 'US',
     scanStatus,
+    ...(provider === 'Simon' && categorySummary ? { categorySummary } : {}),
     promos,
   }, null, 2)}\n`, 'utf8');
   return outputFile;

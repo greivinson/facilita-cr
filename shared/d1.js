@@ -142,6 +142,7 @@ export async function syncHuntedDeals(
       badge: deal.badge || '',
       totalCrcEstimado: deal.totalCrcEstimado ?? null,
       membersOnly: deal.membersOnly === true,
+      ...(providerKey === 'simon' ? { productId: deal.productId, productBrand: deal.productBrand, color: deal.color } : {}),
       sizesChecked: deal.sizesChecked === true,
       ...(deal.sizesChecked === true && typeof deal.sizesCheckedAt === 'string'
         ? { sizesCheckedAt: deal.sizesCheckedAt } : {}),
@@ -227,7 +228,7 @@ export async function syncHuntedDeals(
     const sizeVariants = Array.isArray(deal.sizeVariants)
       ? deal.sizeVariants
       : tallas.map((size) => ({ size }));
-    if (deal.sizesChecked === true && deal.sizesSource !== 'pagina') {
+    if (deal.sizesChecked === true && !['pagina', 'precio'].includes(deal.sizesSource)) {
       statements.push(`
         UPDATE variantes_producto
         SET disponible = 0
@@ -243,6 +244,9 @@ export async function syncHuntedDeals(
       if (!variant?.size) continue;
       const sizeSql = quoteSql(variant.size);
       const skuSql = variant.sku ? quoteSql(variant.sku) : 'NULL';
+      const variantIdSql = providerKey === 'simon' && variant.variantId
+        ? quoteSql(String(variant.variantId)) : skuSql;
+      const colorSql = quoteSql(providerKey === 'simon' ? String(deal.color || '') : '');
       const gtinColumn = hasGtins ? ', gtin' : '';
       const gtinValue = hasGtins ? `, ${variant.gtin ? quoteSql(variant.gtin) : 'NULL'}` : '';
       const gtinUpdate = hasGtins ? 'gtin = COALESCE(excluded.gtin, variantes_producto.gtin),' : '';
@@ -251,7 +255,7 @@ export async function syncHuntedDeals(
         INSERT INTO variantes_producto (
           producto_id, variante_id_tienda, sku${gtinColumn}, talla, color, disponible, detalles_json
         )
-        SELECT id, ${skuSql}, ${skuSql}${gtinValue}, ${sizeSql}, '', 1, ${variantDetails}
+        SELECT id, ${variantIdSql}, ${skuSql}${gtinValue}, ${sizeSql}, ${colorSql}, 1, ${variantDetails}
         FROM productos_tienda
         WHERE proveedor = ${proveedorSql}
           AND mercado = ${mercadoSql}

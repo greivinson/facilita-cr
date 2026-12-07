@@ -5,6 +5,7 @@
 
 import { exportAdidasDailyPromos, huntAdidasDeals } from './hunters/adidas.js';
 import { exportNikeDailyPromos, huntNikeDeals, NIKE_COLLECTION_NAMES } from './hunters/nike.js';
+import { exportSimonDailyPromos, huntSimonDeals, parseSimonQuotas, resolveSimonQuotas } from './hunters/simon.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -308,55 +309,55 @@ async function runAdidasHunter(options = {}, dependencies = {}) {
   return results;
 }
 
-async function runNikeHunter(options = {}, dependencies = {}) {
+async function runApiHunter(store, options = {}, dependencies = {}) {
+  const isNike = store === 'nike';
+  const provider = isNike ? 'Nike' : 'Simon';
   const getSettings = dependencies.getSettings ?? getOperationalSettings;
-  const huntDeals = dependencies.huntNikeDeals ?? huntNikeDeals;
-  const exportManifest = dependencies.exportNikeManifest ?? exportNikeDailyPromos;
+  const huntDeals = isNike ? dependencies.huntNikeDeals ?? huntNikeDeals : dependencies.huntSimonDeals ?? huntSimonDeals;
+  const exportManifest = isNike
+    ? dependencies.exportNikeManifest ?? exportNikeDailyPromos
+    : dependencies.exportSimonManifest ?? exportSimonDailyPromos;
   const persistScan = dependencies.persistScan ?? syncHuntedDeals;
   const reconcileManifest = dependencies.reconcileManifest ?? reconcilePromoManifest;
   const logFailure = dependencies.logFailure ?? writeFailureLog;
   const scanRunId = randomUUID();
   const results = { timestamp: new Date().toISOString(), scanRunId, errors: [], stores: {} };
-
   try {
     const config = await getSettings();
-    const deals = await huntDeals({
-      minDiscount: options.minDiscount ?? 10,
-      maxPages: options.nikeMaxPages ?? 4,
-      maxSizeChecks: options.nikeMaxSizeChecks ?? 30,
-      collections: options.nikeCollections,
-    });
+    const deals = await huntDeals(isNike
+      ? {
+        minDiscount: options.minDiscount ?? 10, maxPages: options.nikeMaxPages ?? 4,
+        maxSizeChecks: options.nikeMaxSizeChecks ?? 30, collections: options.nikeCollections,
+      }
+      : { minDiscount: options.minDiscount ?? 10, maxPages: options.simonMaxPages ?? 20 });
     const meta = deals.meta ?? {};
     results.scan = {
-      provider: 'Nike',
-      blocked: meta.blocked === true,
-      blockedStatus: meta.blockedStatus ?? null,
-      challengeDetected: meta.challengeDetected === true,
-      pagesScanned: meta.pagesScanned ?? 0,
-      sizesChecked: meta.sizesChecked ?? 0,
-      error: meta.error ?? null,
-      failures: meta.failures ?? [],
+      provider, blocked: meta.blocked === true, blockedStatus: meta.blockedStatus ?? null,
+      challengeDetected: meta.challengeDetected === true, pagesScanned: meta.pagesScanned ?? 0,
+      sizesChecked: meta.sizesChecked ?? 0, error: meta.error ?? null, failures: meta.failures ?? [],
+      ...(!isNike ? { sizeWarnings: meta.sizeWarnings ?? [] } : {}),
     };
     for (const failure of meta.failures ?? []) {
-      results.errors.push({ step: `nike-${failure.stage}`, hunter: 'Nike', ...failure });
+      results.errors.push({ step: `${store}-${failure.stage}`, hunter: provider, ...failure });
     }
     if (meta.error && !meta.failures?.length) {
-      results.errors.push({ step: 'nike-scan', hunter: 'Nike', message: meta.error });
+      results.errors.push({ step: `${store}-scan`, hunter: provider, message: meta.error });
     }
-    results.stores.nike = deals.map((deal) => ({
-      ...deal,
-      totalCrcEstimado: calculatePriceCRC(deal.salePriceUsd, config),
+    results.stores[store] = deals.map((deal) => ({
+      ...deal, totalCrcEstimado: calculatePriceCRC(deal.salePriceUsd, config),
     }));
     try {
-      results.manifestPath = await exportManifest(results.stores.nike, { scanRunId, scanMeta: meta });
-      console.log(`🖼️ Manifiesto Nike: ${results.manifestPath}`);
+      results.manifestPath = await exportManifest(results.stores[store], {
+        scanRunId, scanMeta: meta, ...(!isNike ? { quotas: options.simonQuotas } : {}),
+      });
+      console.log(`🖼️ Manifiesto ${provider}: ${results.manifestPath}`);
     } catch (error) {
-      results.errors.push({ step: 'nike-manifest', hunter: 'Nike', message: error.message });
-      console.error('❌ No se pudo guardar el manifiesto Nike:', error.message);
+      results.errors.push({ step: `${store}-manifest`, hunter: provider, message: error.message });
+      console.error(`❌ No se pudo guardar el manifiesto ${provider}:`, error.message);
     }
     try {
-      await persistScan(results.stores.nike, {
-        scanRunId, provider: 'Nike', market: 'US',
+      await persistScan(results.stores[store], {
+        scanRunId, provider, market: 'US',
         scanStatus: meta.blocked || meta.error || meta.failures?.length ? 'fallida' : 'completada',
         scanDetails: results.scan,
       });
@@ -364,35 +365,41 @@ async function runNikeHunter(options = {}, dependencies = {}) {
         try {
           results.reconciliation = await reconcileManifest(results.manifestPath, { expectedScanRunId: scanRunId });
         } catch (error) {
-          results.errors.push({ step: 'nike-reconciliation', hunter: 'Nike', message: error.message });
-          console.error('❌ No se pudo conciliar Nike:', error.message);
+          results.errors.push({ step: `${store}-reconciliation`, hunter: provider, message: error.message });
+          console.error(`❌ No se pudo conciliar ${provider}:`, error.message);
         }
       }
     } catch (error) {
-      results.errors.push({ step: 'nike-database', hunter: 'Nike', message: error.message });
-      console.error('❌ No se pudo sincronizar Nike con D1:', error.message);
+      results.errors.push({ step: `${store}-database`, hunter: provider, message: error.message });
+      console.error(`❌ No se pudo sincronizar ${provider} con D1:`, error.message);
     }
-    console.log(`Nike: ${deals.length} ofertas; ${meta.sizesChecked ?? 0} con tallas verificadas.`);
+    console.log(`${provider}: ${deals.length} ofertas; ${meta.sizesChecked ?? 0} con tallas verificadas.`);
   } catch (error) {
-    results.errors.push({ step: 'nike-scan', hunter: 'Nike', message: error.message });
-    console.error('❌ Error en Nike Hunter:', error.message);
+    results.errors.push({ step: `${store}-scan`, hunter: provider, message: error.message });
+    console.error(`❌ Error en ${provider} Hunter:`, error.message);
   }
   try {
     results.failureLogPath = await logFailure({
       scanRunId, startedAt: results.timestamp,
       failures: results.errors.map((error) => ({ ...error, stage: error.step })),
     });
-    if (results.failureLogPath) console.error(`📝 Log de Nike: ${results.failureLogPath}`);
+    if (results.failureLogPath) console.error(`📝 Log de ${provider}: ${results.failureLogPath}`);
   } catch (error) {
-    results.errors.push({ step: 'nike-failure-log', hunter: 'Nike', message: error.message });
-    console.error('❌ No se pudo guardar el log de Nike:', error.message);
+    results.errors.push({ step: `${store}-failure-log`, hunter: provider, message: error.message });
+    console.error(`❌ No se pudo guardar el log de ${provider}:`, error.message);
   }
   return results;
 }
 
 export async function runSaleHunter(options = {}, dependencies = {}) {
   const store = options.store ?? 'all';
-  if (!['all', 'adidas', 'nike'].includes(store)) throw new TypeError('Tienda inválida: use all, adidas o nike.');
+  if (!['all', 'adidas', 'nike', 'simon'].includes(store)) {
+    throw new TypeError('Tienda inválida: use all, adidas, nike o simon.');
+  }
+  if (options.simonQuotas !== undefined) {
+    if (store !== 'simon') throw new TypeError('Las cuotas Simon requieren --store=simon.');
+    resolveSimonQuotas(options.simonQuotas);
+  }
   const runs = {};
   const runStore = async (name, runner) => {
     try {
@@ -416,8 +423,9 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
       return failed;
     }
   };
-  if (store !== 'nike') runs.adidas = await runStore('adidas', runAdidasHunter);
-  if (store !== 'adidas') runs.nike = await runStore('nike', runNikeHunter);
+  if (store === 'all' || store === 'adidas') runs.adidas = await runStore('adidas', runAdidasHunter);
+  if (store === 'all' || store === 'nike') runs.nike = await runStore('nike', (opts, deps) => runApiHunter('nike', opts, deps));
+  if (store === 'simon') runs.simon = await runStore('simon', (opts, deps) => runApiHunter('simon', opts, deps));
   if (store !== 'all') return runs[store];
   return {
     timestamp: runs.adidas.timestamp,
@@ -435,8 +443,12 @@ function parseArguments(args) {
   for (const arg of args) {
     const [key, value, ...extra] = arg.split('=');
     if (extra.length || !value) throw new TypeError(`Opción inválida: ${arg}`);
-    if (key === '--store' && ['all', 'adidas', 'nike'].includes(value)) options.store = value;
-    else if (key === '--nike-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+    if (key === '--store' && ['all', 'adidas', 'nike', 'simon'].includes(value)) options.store = value;
+    else if (key === '--simon-cuotas' && options.simonQuotas === undefined) {
+      options.simonQuotas = parseSimonQuotas(value);
+    } else if (key === '--simon-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.simonMaxPages = Number(value);
+    } else if (key === '--nike-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.nikeMaxPages = Number(value);
     } else if (key === '--nike-size-checks' && /^\d+$/.test(value) && Number(value) <= 1000) {
       options.nikeMaxSizeChecks = Number(value);

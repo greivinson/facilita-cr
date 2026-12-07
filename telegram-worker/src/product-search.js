@@ -56,6 +56,7 @@ export function formatProducts(products) {
       if (values.length) sizes = values.join(", ");
     }
     const details = JSON.parse(p.detalles_json || "{}");
+    const sizesLabel = details.sizesSource === "precio" ? "Tallas a este precio" : "Tallas";
     const checkedAt = p.tallas_verificadas && details.sizesCheckedAt
       ? `\nTallas verificadas: ${details.sizesCheckedAt}` : "";
     const price = typeof p.moneda === "string" && p.moneda.trim() &&
@@ -63,7 +64,7 @@ export function formatProducts(products) {
       ? `${p.moneda} ${p.precio_oferta.toFixed(2)}` : "No disponible";
     return `${p.titulo}\nCódigo: ${p.producto_id_tienda} | ${p.proveedor} ${p.mercado}` +
       `\nPrecio observado: ${price}` +
-      `\nObservado: ${p.observado_el || "No disponible"}\nTallas: ${sizes}${checkedAt}\n${p.url}`;
+      `\nObservado: ${p.observado_el || "No disponible"}\n${sizesLabel}: ${sizes}${checkedAt}\n${p.url}`;
   }).join("\n\n") + "\n\nEl precio y la disponibilidad pueden haber cambiado." +
     (products.length === 5 ? " Se muestran hasta 5 resultados." : "");
 }
