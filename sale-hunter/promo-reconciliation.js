@@ -41,15 +41,15 @@ function valuesSql(promos) {
   ).join(', ');
 }
 
-function buildComparisonQuery(manifest) {
+function buildComparisonQuery(manifest, promos) {
   const run = sqlText(manifest.scanRunId);
   const provider = sqlText(manifest.provider.trim().toLowerCase());
   const market = sqlText(manifest.market.trim().toUpperCase());
-  if (manifest.promos.length === 0) {
+  if (promos.length === 0) {
     return `SELECT id FROM corridas_escaneo WHERE id=${run} AND proveedor=${provider} AND mercado=${market}`;
   }
   return [
-    `WITH input(external_id, original, price, discount) AS (VALUES ${valuesSql(manifest.promos)})`,
+    `WITH input(external_id, original, price, discount) AS (VALUES ${valuesSql(promos)})`,
     `SELECT i.external_id, p.id AS product_id, o.id AS observation_id, o.moneda,`,
     `o.precio_original, o.precio_oferta, o.descuento_pct, o.solo_miembros, o.tallas_verificadas, o.tallas_json,`,
     `EXISTS(SELECT 1 FROM ofertas f WHERE lower(f.tienda)=r.proveedor AND f.producto_id_tienda=i.external_id) AS snapshot_exists,`,
@@ -139,6 +139,8 @@ async function writeManifestAtomically(manifestPath, manifest) {
   }
 }
 
+const QUERY_BATCH_SIZE = 40;
+
 export async function reconcilePromoManifest(
   manifestPath,
   { query = executeSql, writeSql = executeSqlFile, expectedScanRunId } = {}
@@ -148,8 +150,15 @@ export async function reconcilePromoManifest(
   if (expectedScanRunId && manifest.scanRunId !== expectedScanRunId) {
     throw new Error('El manifiesto pertenece a otra corrida; no se concilió.');
   }
-  const querySql = buildComparisonQuery(manifest);
-  let rows = await query(querySql);
+  let rows = [];
+  if (manifest.promos.length === 0) {
+    rows = await query(buildComparisonQuery(manifest, []));
+  } else {
+    for (let i = 0; i < manifest.promos.length; i += QUERY_BATCH_SIZE) {
+      const batch = manifest.promos.slice(i, i + QUERY_BATCH_SIZE);
+      rows = rows.concat(await query(buildComparisonQuery(manifest, batch)));
+    }
+  }
   if (rows.length !== Math.max(1, manifest.promos.length)) {
     throw new Error('No se encontró la corrida correspondiente en D1 o faltan resultados de comparación.');
   }
@@ -191,7 +200,11 @@ export async function reconcilePromoManifest(
   const repaired = missing.length;
   if (repaired) {
     await writeSql(repairSql(manifest, missing), 'promo_reconciliation.sql');
-    rows = await query(querySql);
+    rows = [];
+    for (let i = 0; i < manifest.promos.length; i += QUERY_BATCH_SIZE) {
+      const batch = manifest.promos.slice(i, i + QUERY_BATCH_SIZE);
+      rows = rows.concat(await query(buildComparisonQuery(manifest, batch)));
+    }
     ({ byId, missing } = checkRows(rows));
     if (missing.length) throw new Error('No se pudieron reparar todas las observaciones faltantes.');
   }
