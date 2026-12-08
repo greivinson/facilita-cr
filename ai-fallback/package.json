@@ -1,7 +1,7 @@
 {
   "name": "facilita-ai-fallback",
   "version": "1.0.0",
-  "description": "Motor de IA en cascada con rotación de proveedores 100% gratuitos ($0/mes)",
+  "description": "Motor de IA en cascada: proveedores gratuitos con respaldo de pago opcional (DeepSeek)",
   "engines": {
     "node": ">=22.12"
   },
@@ -10,7 +10,7 @@
   "scripts": {
     "check:manual": "node check-manual.js"
   },
-  "keywords": ["ai-fallback", "gemini", "groq", "openrouter", "costa-rica"],
+  "keywords": ["ai-fallback", "gemini", "groq", "openrouter", "deepseek", "costa-rica"],
   "author": "FacilitaCR",
   "license": "ISC"
 }

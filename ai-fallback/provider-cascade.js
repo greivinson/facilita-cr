@@ -1,17 +1,23 @@
 import { selectInferenceFreeTextModels } from "../shared/model-catalog.js";
+import { callDeepSeek, deepSeekModelId } from "./providers/deepseek.js";
 import { callGoogleAI } from "./providers/google.js";
 import { callGroq } from "./providers/groq.js";
 import { callOpenRouter } from "./providers/openrouter.js";
 
-export function createCascadeProviders(onModelFailure, { logger } = {}) {
-  return [
-    { id: "google", keyName: "GEMINI_API_KEY", call: callGoogleAI },
-    { id: "groq", keyName: "GROQ_API_KEY", call: callGroq },
-    { id: "openrouter", keyName: "OPENROUTER_API_KEY", call: callOpenRouter },
-  ].map(({ call, ...provider }) => ({
+const PROVIDER_DEFINITIONS = [
+  { id: "google", keyName: "GEMINI_API_KEY", call: callGoogleAI },
+  { id: "groq", keyName: "GROQ_API_KEY", call: callGroq },
+  { id: "openrouter", keyName: "OPENROUTER_API_KEY", call: callOpenRouter },
+  // Respaldo de pago: solo se usa si los tres proveedores gratuitos fallan.
+  { id: "deepseek", keyName: "DEEPSEEK_API_KEY", call: callDeepSeek, staticModels: (env) => [deepSeekModelId(env)] },
+];
+
+export function createCascadeProviders(onModelFailure, { logger, env = {} } = {}) {
+  return PROVIDER_DEFINITIONS.map(({ call, staticModels, ...provider }) => ({
     ...provider,
+    ...(staticModels ? { models: staticModels(env) } : {}),
     call: (prompt, instruction, key, models) =>
-      call(prompt, instruction, key, models, { onModelFailure, logger }),
+      call(prompt, instruction, key, models, { onModelFailure, logger, env }),
   }));
 }
 
@@ -22,7 +28,7 @@ function redact(message, keys) {
   }
   return safe
     .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
-    .replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{16,}|sk-or-[0-9A-Za-z_-]{16,})\b/g, "[REDACTED]");
+    .replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{20,})\b/g, "[REDACTED]");
 }
 
 export async function runProviderCascade({ prompt, systemInstruction, keys, catalog, providers, logger = console }) {
@@ -32,7 +38,7 @@ export async function runProviderCascade({ prompt, systemInstruction, keys, cata
     const apiKey = keys[provider.keyName];
     if (!apiKey) continue;
 
-    const models = selectInferenceFreeTextModels(catalog, provider.id);
+    const models = provider.models ?? selectInferenceFreeTextModels(catalog, provider.id);
     if (!models.length) {
       errors.push({ provider: provider.id, error: "No active text models in D1 catalog." });
       continue;

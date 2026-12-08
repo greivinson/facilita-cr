@@ -1,9 +1,10 @@
 /**
- * FacilitaCR — AI Fallback Orchestrator ($0/mes)
- * Cascada de proveedores gratuitos:
+ * FacilitaCR — AI Fallback Orchestrator
+ * Cascada de proveedores gratuitos con respaldo de pago:
  * Prioridad 1: Google AI Studio (Gemini 2.5 Flash / Lite)
  * Prioridad 2: Groq Cloud (Llama 3.3 / Qwen)
  * Prioridad 3: OpenRouter (Modelos :free)
+ * Prioridad 4: DeepSeek (deepseek-flash, de pago; último recurso)
  */
 
 import { fileURLToPath } from 'node:url';
@@ -26,6 +27,7 @@ function readProviderKeys(env = process.env) {
     GEMINI_API_KEY: normalize(env.GEMINI_API_KEY),
     GROQ_API_KEY: normalize(env.GROQ_API_KEY),
     OPENROUTER_API_KEY: normalize(env.OPENROUTER_API_KEY),
+    DEEPSEEK_API_KEY: normalize(env.DEEPSEEK_API_KEY),
   };
 }
 
@@ -39,7 +41,7 @@ export async function askAI(prompt, systemInstruction = '') {
   const keys = readProviderKeys();
   if (!Object.values(keys).some(Boolean)) {
     throw new Error(
-      'No AI provider credentials configured. Set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY.'
+      'No AI provider credentials configured. Set GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or DEEPSEEK_API_KEY.'
     );
   }
 
@@ -50,7 +52,7 @@ export async function askAI(prompt, systemInstruction = '') {
     keys,
     catalog,
     providers: createCascadeProviders(({ provider, model, ...details }) =>
-      recordModelFunctionalityFailure(provider, model, details)),
+      recordModelFunctionalityFailure(provider, model, details), { env: process.env }),
   });
 }
 

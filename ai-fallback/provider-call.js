@@ -3,7 +3,7 @@ function sanitizeMessage(message, apiKey) {
     .replace(/[\r\n\t]+/g, " ")
     .replace(apiKey, "[REDACTED]")
     .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
-    .replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{16,}|sk-or-[0-9A-Za-z_-]{16,})\b/g, "[REDACTED]")
+    .replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{20,})\b/g, "[REDACTED]")
     .slice(0, 300);
 }
 
@@ -118,8 +118,10 @@ export async function callCatalogModels({
         lastUnavailable = { status, code, message };
         break;
       }
-      if (status === 429 || status === 401 || status === 403) {
-        const fallbackAction = status === 429 ? "next-provider_rate_limited" : "next-provider_auth";
+      if (status === 429 || status === 401 || status === 403 || status === 402) {
+        const fallbackAction = status === 429 ? "next-provider_rate_limited"
+          : status === 402 ? "next-provider_balance"
+          : "next-provider_auth";
         await onModelFailure({ provider, model, status, code, message });
         logger.warn("Provider unavailable", {
           provider, model, status, error_code: code, message, fallback_action: fallbackAction,

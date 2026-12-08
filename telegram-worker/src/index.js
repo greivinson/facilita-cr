@@ -13,6 +13,7 @@ import {
   selectRankedFreeTextModels,
 } from "../../shared/model-catalog.js";
 import { createCascadeProviders, runProviderCascade } from "../../ai-fallback/provider-cascade.js";
+import { deepSeekModelId } from "../../ai-fallback/providers/deepseek.js";
 import { catalogAttemptRecent, catalogRefreshReminder, formatCatalogDate } from "../../shared/date.js";
 import { formatProducts, parseProductSearch, searchProducts } from "./product-search.js";
 
@@ -116,7 +117,7 @@ async function removeFailedModel(db, { provider, model, status, code }) {
 
 async function callAI(catalog, systemPrompt, userText, env) {
   const keys = Object.fromEntries(
-    ["GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"]
+    ["GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"]
       .map((key) => [key, typeof env[key] === "string" ? env[key].trim() : ""])
   );
   if (!Object.values(keys).some(Boolean)) {
@@ -133,7 +134,7 @@ async function callAI(catalog, systemPrompt, userText, env) {
       systemInstruction: systemPrompt,
       keys,
       catalog,
-      providers: createCascadeProviders((failure) => removeFailedModel(env.DB, failure), { logger }),
+      providers: createCascadeProviders((failure) => removeFailedModel(env.DB, failure), { logger, env }),
       logger,
     });
     console.log("Modelo exitoso en la cascada", { provider: result.provider, model: result.model });
@@ -359,7 +360,11 @@ async function executeAction(action, db, env) {
             return `• ${item.provider}: ${item.model_count ?? 0} verificados; último intento ${formatCatalogDate(item.last_attempt_at)}${catalogAttemptRecent(item.last_attempt_at) ? " (reciente)" : ""}; último éxito ${formatCatalogDate(item.last_success_at)}${failure}${reminder ? ` — ${reminder}` : ""}`;
           }).join("\n")
         : "No existe información de refresco; ejecuta la migración del catálogo.";
-      return `📋 *Modelos de texto aprobados para uso gratuito en D1:*\n${catalogText}\n\n*Estado del catálogo:*\n${statusText}`;
+      const deepSeekKey = typeof env?.DEEPSEEK_API_KEY === "string" && env.DEEPSEEK_API_KEY.trim();
+      const paidText = `*deepseek (respaldo de pago):* \`${deepSeekModelId(env || {})}\` — ` +
+        `${deepSeekKey ? "clave configurada" : "sin clave"}; solo se usa si los gratuitos fallan.`;
+      return `📋 *Modelos de texto aprobados para uso gratuito en D1:*\n${catalogText}\n\n` +
+        `*Respaldo de pago:*\n${paidText}\n\n*Estado del catálogo:*\n${statusText}`;
     }
 
     default:
@@ -480,7 +485,9 @@ export default {
           `• Flete: $${currentConfig.flete_libra_usd} USD por libra\n` +
           `• Margen: ${(currentConfig.margen_ganancia * 100).toFixed(0)}%\n` +
           `• Peso predeterminado: ${currentConfig.peso_default_lbs} lbs\n\n` +
-          `*Modelos aprobados en D1:* ${candidateModels.length} (Google / Groq / OpenRouter; requieren credencial para usarse).\n\n` +
+          `*Modelos aprobados en D1:* ${candidateModels.length} (Google / Groq / OpenRouter; requieren credencial para usarse).\n` +
+          `*Respaldo de pago:* DeepSeek \`${deepSeekModelId(env)}\` (` +
+          `${typeof env.DEEPSEEK_API_KEY === "string" && env.DEEPSEEK_API_KEY.trim() ? "clave configurada" : "sin clave"}; último recurso).\n\n` +
           `*¿Qué puedes decirme?*\n` +
           `📦 "Nuevo pedido para Carlos: Tenis Nike $<precio>, peso <libras>, talla <talla>"\n` +
           `💰 "¿Quiénes tienen saldo pendiente?"\n` +

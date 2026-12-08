@@ -6,3 +6,5 @@ TELEGRAM_ALLOWED_IDS=
 GEMINI_API_KEY=
 GROQ_API_KEY=
 OPENROUTER_API_KEY=
+# Respaldo de pago, último recurso. Pegar la clave; dejar vacío para desactivarlo.
+DEEPSEEK_API_KEY=
