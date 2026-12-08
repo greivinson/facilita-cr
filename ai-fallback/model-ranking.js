@@ -12,6 +12,8 @@ export async function testProviderModels(result, {
   sleep = pause,
   now = () => performance.now(),
   timestamp = () => new Date().toISOString(),
+  maxCandidates = 12,
+  rateLimitPauseMs = 5000,
 } = {}) {
   const tested = [];
   const passed = [];
@@ -21,7 +23,7 @@ export async function testProviderModels(result, {
     .filter((model) => model.is_free === 1)
     .sort((a, b) => a.model_id.localeCompare(b.model_id));
 
-  for (const model of candidates.slice(0, 10)) {
+  for (const model of candidates.slice(0, maxCandidates)) {
     if (passed.length === 5) break;
     if (tested.length) await sleep(1000);
     const started = now();
@@ -47,7 +49,10 @@ export async function testProviderModels(result, {
         error_message: error.message,
         tested_at: timestamp(),
       });
-      if (status === 429 || status === 401 || status === 403) break;
+      // Solo la autenticación o el saldo invalidan el proveedor completo.
+      if (status === 401 || status === 402 || status === 403) break;
+      // Un 429 es por modelo/ventana: se espera y se sigue con el siguiente candidato.
+      if (status === 429) await sleep(rateLimitPauseMs);
     }
   }
   passed.sort((a, b) =>

@@ -23,15 +23,62 @@ function readProviderKeys(env = process.env) {
   return Object.fromEntries(PROVIDERS.map(({ keyName }) => [keyName, env[keyName]?.trim() || undefined]));
 }
 
-function readFreeModelPolicies(env = process.env) {
+export const ALLOWLIST_KEYS = Object.freeze({
+  google: "GEMINI_FREE_MODEL_IDS",
+  groq: "GROQ_FREE_MODEL_IDS",
+});
+
+function parseAllowlist(value) {
+  return String(value ?? "")
+    .split(",")
+    .map((id) => id.trim().replace(/^models\//, ""))
+    .filter(Boolean);
+}
+
+export function readEnvAllowlists(env = process.env) {
+  return { google: parseAllowlist(env[ALLOWLIST_KEYS.google]), groq: parseAllowlist(env[ALLOWLIST_KEYS.groq]) };
+}
+
+export async function readAllowlistsFromD1(queryFn = executeSql) {
+  const keys = Object.values(ALLOWLIST_KEYS).map(quote).join(", ");
+  const rows = await queryFn(`SELECT clave, valor FROM configuracion WHERE clave IN (${keys})`);
+  const values = new Map(rows.map((row) => [row.clave, row.valor]));
   return {
-    google: (env.GEMINI_FREE_MODEL_IDS || "").split(",").map((id) => id.trim().replace(/^models\//, "")).filter(Boolean),
-    groq: (env.GROQ_FREE_MODEL_IDS || "").split(",").map((id) => id.trim()).filter(Boolean),
+    google: parseAllowlist(values.get(ALLOWLIST_KEYS.google)),
+    groq: parseAllowlist(values.get(ALLOWLIST_KEYS.groq)),
   };
 }
 
+export function mergeAllowlists(...lists) {
+  const merged = { google: [], groq: [] };
+  for (const list of lists) {
+    for (const provider of Object.keys(merged)) {
+      for (const id of list?.[provider] ?? []) {
+        if (!merged[provider].includes(id)) merged[provider].push(id);
+      }
+    }
+  }
+  return merged;
+}
+
+export function buildAllowlistSql(policies) {
+  const statements = [];
+  for (const [provider, key] of Object.entries(ALLOWLIST_KEYS)) {
+    const ids = policies?.[provider] ?? [];
+    if (!ids.length) continue;
+    statements.push(`INSERT INTO configuracion (clave, valor, descripcion, actualizado_el)
+      VALUES (${quote(key)}, ${quote(ids.join(","))}, ${quote(`IDs gratuitos verificados para ${provider}`)}, datetime('now'))
+      ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, actualizado_el = datetime('now');`);
+  }
+  return statements.join("\n");
+}
+
 export function buildProviderCatalogSql(result) {
-  const statements = [`DELETE FROM catalogo_modelos_ia WHERE provider = ${quote(result.provider)};`];
+  const statements = [];
+  // Nunca borrar un catálogo existente si la corrida no obtuvo modelos verificados.
+  if (!result.preservePrevious) {
+    statements.push(`DELETE FROM catalogo_modelos_ia WHERE provider = ${quote(result.provider)};`);
+  }
   for (const model of result.models) {
     statements.push(`INSERT INTO catalogo_modelos_ia
       (provider, model_id, display_name, supports_text, is_free, context_length, input_price, output_price,
@@ -48,7 +95,7 @@ export function buildProviderCatalogSql(result) {
      ranking_status, ranker_provider, ranker_model_id, ranking_error)
     VALUES (${quote(result.provider)}, ${status}, datetime('now'),
       CASE WHEN ${status} = 'success' THEN datetime('now') ELSE NULL END,
-      ${result.models.length}, ${quote(result.error_code)}, ${quote(result.error_message)},
+      ${result.modelCount ?? result.models.length}, ${quote(result.error_code)}, ${quote(result.error_message)},
       'deterministic', NULL, NULL, NULL)
     ON CONFLICT(provider) DO UPDATE SET
       status = excluded.status, last_attempt_at = excluded.last_attempt_at,
@@ -62,13 +109,20 @@ export function buildProviderCatalogSql(result) {
 
 export async function refreshModelCatalog({
   keys = readProviderKeys(),
-  freeModelIds = readFreeModelPolicies(),
+  freeModelIds,
   fetchImpl = fetch,
   testModels = testProviderModels,
-  executeSqlFileFn = executeSqlFile,
+  executeSqlFn = executeSqlFile,
+  queryFn = executeSql,
   appendHistoryFn = appendCatalogHistory,
 } = {}) {
-  const discovered = await discoverProviderCatalog({ keys, freeModelIds, fetchImpl });
+  const d1Allowlists = await readAllowlistsFromD1(queryFn);
+  const policies = mergeAllowlists(freeModelIds ?? readEnvAllowlists(), d1Allowlists);
+  const discovered = await discoverProviderCatalog({ keys, freeModelIds: policies, fetchImpl });
+
+  const previousRows = await queryFn("SELECT provider, COUNT(*) AS total FROM catalogo_modelos_ia GROUP BY provider");
+  const previousCounts = new Map(previousRows.map((row) => [row.provider, Number(row.total) || 0]));
+
   const results = [];
   for (const provider of discovered) {
     const outcome = await testModels(provider, { keys, fetchImpl });
@@ -76,27 +130,35 @@ export async function refreshModelCatalog({
       ...item,
       ...(item.error_message ? { error_message: sanitize(item.error_message, keys) } : {}),
     }));
-    const failure = tested.find((item) => item.status === "failed");
+    const previousCount = previousCounts.get(provider.provider) ?? 0;
+    const preservePrevious = provider.status === "success" && !outcome.models.length && previousCount > 0;
+    const providerError = tested.find((item) => item.status === "failed" &&
+      [401, 402, 403, 429].includes(Number(item.http_status)));
     const refreshStatus = provider.status !== "success" ? provider.status
+      : preservePrevious ? "preserved_previous"
       : !outcome.models.length ? "no_functional_models"
-      : failure ? "partial" : "success";
+      : providerError ? "partial" : "success";
     results.push({
       provider: provider.provider,
       discovery_status: provider.status,
       refreshStatus,
+      preservePrevious,
+      modelCount: preservePrevious ? previousCount : outcome.models.length,
       tested,
       models: outcome.models,
-      error_code: provider.error_code || failure?.error_code || null,
+      error_code: provider.error_code || providerError?.error_code || null,
       error_message: provider.error_message
         ? sanitize(provider.error_message, keys)
-        : failure?.error_message || (outcome.models.length ? null : "No se verificaron modelos gratuitos utilizables."),
+        : preservePrevious
+          ? "La corrida no obtuvo modelos verificados; se conservó el catálogo anterior."
+          : providerError?.error_message || (outcome.models.length ? null : "No se verificaron modelos gratuitos utilizables."),
     });
   }
 
   const snapshot = {
     timestamp: new Date().toISOString(),
-    providers: results.map(({ provider, discovery_status, refreshStatus, tested, models, error_code, error_message }) => ({
-      provider, discovery_status, status: refreshStatus, tested,
+    providers: results.map(({ provider, discovery_status, refreshStatus, preservePrevious, modelCount, tested, models, error_code, error_message }) => ({
+      provider, discovery_status, status: refreshStatus, preserve_previous: preservePrevious, model_count: modelCount, tested,
       selected: models.map(({ model_id, priority_rank, functional_latency_ms, functional_tested_at }) => ({
         model_id, priority_rank, functional_latency_ms, functional_tested_at,
       })),
@@ -104,7 +166,9 @@ export async function refreshModelCatalog({
     })),
   };
   try {
-    await executeSqlFileFn(results.map(buildProviderCatalogSql).join("\n"), "temp_model_catalog.sql");
+    const catalogSql = results.map(buildProviderCatalogSql).join("\n");
+    const allowlistSql = buildAllowlistSql(policies);
+    await executeSqlFn(allowlistSql ? `${catalogSql}\n${allowlistSql}` : catalogSql, "temp_model_catalog.sql");
     snapshot.d1_write = { status: "success" };
   } catch (error) {
     snapshot.d1_write = { status: "failed", error_message: sanitize(error.message, keys) };
@@ -113,7 +177,8 @@ export async function refreshModelCatalog({
   }
   await appendHistoryFn(snapshot);
   for (const result of results) {
-    console.log(`${result.provider}: ${result.refreshStatus}; probados=${result.tested.length}; disponibles=${result.models.length}` +
+    console.log(`${result.provider}: ${result.refreshStatus}; probados=${result.tested.length}; disponibles=${result.modelCount}` +
+      (result.preservePrevious ? " (catálogo anterior conservado)" : "") +
       (result.error_code ? `; ${result.error_code}: ${result.error_message}` : ""));
   }
   return results;

@@ -23,7 +23,7 @@ Cloudflare D1 ──────────┘                               pe
    │       ├── tipo de cambio diario ◄── API de Hacienda, si hace falta
    │       └── catálogo de modelos ◄── descubrimiento y pruebas funcionales
    │
-   ├──► ai-fallback local: Google → Groq → OpenRouter → texto del diseño
+   ├──► ai-fallback local: Google → Groq → OpenRouter → DeepSeek → texto del diseño
    └──► Worker de Telegram: consultas, pedidos y configuración; misma cascada IA
 ```
 
@@ -96,9 +96,10 @@ Para detalles y comandos, ver [Job de imágenes para AGY](#job-de-imágenes-para
 
 - **Texto IA y respaldo:** el job de diseños envía únicamente título y categoría a
   [`ai-fallback/`](ai-fallback), que consulta en D1 modelos aprobados y prueba Google,
-  Groq y OpenRouter en ese orden. Si la IA falla o no devuelve una frase válida, el
-  diseño usa texto básico e informa el respaldo en su reporte. La descarga de fotos y
-  el escaneo no dependen de la IA.
+  Groq y OpenRouter en ese orden. Si los tres fallan y `DEEPSEEK_API_KEY` está configurada,
+  usa DeepSeek (`deepseek-flash`, de pago) como último recurso. Si la IA falla o no
+  devuelve una frase válida, el diseño usa texto básico e informa el respaldo en su reporte.
+  La descarga de fotos y el escaneo no dependen de la IA.
 - **Actualización de modelos:** [`refresh-model-catalog.js`](ai-fallback/refresh-model-catalog.js)
   consulta los catálogos externos, filtra candidatos gratuitos de chat y los prueba
   secuencialmente. Ordena hasta cinco modelos funcionales por latencia en cada proveedor.
@@ -113,7 +114,7 @@ Para detalles y comandos, ver [Job de imágenes para AGY](#job-de-imágenes-para
   el refresco diario de Hacienda.
 - **Telegram:** [`telegram-worker/`](telegram-worker) consulta el catálogo y los pedidos
   en D1. Las búsquedas de productos no usan IA; las conversaciones y acciones asistidas
-  usan la misma cascada Google → Groq → OpenRouter, con credenciales propias del Worker.
+  usan la misma cascada Google → Groq → OpenRouter → DeepSeek, con credenciales propias del Worker.
   Los mensajes y las instrucciones de atención se envían al proveedor usado. Al crear un
   pedido se guarda el tipo de cambio aplicado, independiente de futuras actualizaciones.
 
@@ -141,7 +142,7 @@ facilita-cr/
 │   ├── registry.js               # Índice local de fotos originales
 │   └── template.html             # Plantilla de diseño promocional
 ├── ai-fallback/
-│   ├── providers/                # Adaptadores Google, Groq y OpenRouter
+│   ├── providers/                # Adaptadores Google, Groq, OpenRouter y DeepSeek
 │   ├── refresh-model-catalog.js  # Descubre y verifica modelos de chat
 │   └── index.js                  # Cascada de inferencia
 ├── database/
@@ -270,12 +271,15 @@ npx wrangler secret put TELEGRAM_ALLOWED_IDS
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put GROQ_API_KEY
 npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler secret put DEEPSEEK_API_KEY
 npm run deploy
 ```
 
-Las tres claves de IA son alternativas: configura las que vayas a utilizar. Groq y OpenRouter
+Las claves de IA son alternativas: configura las que vayas a utilizar. Groq y OpenRouter
 solo funcionarán como respaldo si el Worker tiene su secreto y D1 contiene modelos aprobados
-para ese proveedor. Configurar el nombre en `.dev.vars` no garantiza que el secreto remoto exista.
+para ese proveedor. DeepSeek no necesita catálogo: usa `deepseek-flash` y solo se llama
+después de los tres gratuitos. Configurar el nombre en `.dev.vars` no garantiza que el
+secreto remoto exista.
 
 Después de desplegar, registra en Telegram el webhook `https://api.telegram.org/bot<TU_TOKEN>/setWebhook?url=<URL_DEL_WORKER>`.
 
@@ -717,13 +721,17 @@ bloquees el guardado de ofertas por un fallo de imágenes.
 | `GEMINI_API_KEY` | Credencial de Google AI | [Google AI Studio](https://aistudio.google.com/apikey); secreto del Worker y entorno local |
 | `GROQ_API_KEY` | Credencial de Groq para respaldo | Consola de Groq; secreto del Worker y entorno local |
 | `OPENROUTER_API_KEY` | Credencial de OpenRouter para respaldo | Consola de OpenRouter; secreto del Worker y entorno local |
-| `GEMINI_FREE_MODEL_IDS` | IDs de Google aprobados explícitamente como gratuitos | Verificar plan/cuota de Google; entorno local |
-| `GROQ_FREE_MODEL_IDS` | IDs de Groq aprobados explícitamente como gratuitos | Verificar plan/cuota de Groq; entorno local |
+| `DEEPSEEK_API_KEY` | Credencial de DeepSeek para el respaldo de pago (último recurso) | [DeepSeek Platform](https://platform.deepseek.com/api_keys); secreto del Worker y entorno local |
+| `DEEPSEEK_MODEL` | Modelo de DeepSeek; por defecto `deepseek-flash` | Opcional; entorno local o secreto del Worker |
+| `DEEPSEEK_THINKING` | Razonamiento de DeepSeek: vacío/`disabled` (rápido y barato) o `enabled` | Opcional; entorno local o secreto del Worker |
+| `DEEPSEEK_REASONING_EFFORT` | Esfuerzo si el razonamiento está activo: `low`, `high` o `max` | Opcional; solo aplica con `DEEPSEEK_THINKING=enabled` |
+| `GEMINI_FREE_MODEL_IDS` | IDs de Google aprobados explícitamente como gratuitos | Verificar plan/cuota de Google; entorno local y `configuracion` en D1 |
+| `GROQ_FREE_MODEL_IDS` | IDs de Groq aprobados explícitamente como gratuitos | Verificar plan/cuota de Groq; entorno local y `configuracion` en D1 |
 
 Para ejecutar `ai-fallback` localmente, configura las credenciales necesarias en el entorno o
 en `.env` (copiado de `.env.example`). Node 22.12 o superior carga `.env` desde la raíz mediante
 `process.loadEnvFile`. `.env` está excluido por `.gitignore`; no guardes credenciales en el
-repositorio. El orden de respaldo es Google → Groq → OpenRouter. Si faltan credenciales, el
+repositorio. El orden de respaldo es Google → Groq → OpenRouter → DeepSeek. Si faltan credenciales, el
 módulo informa qué variables hacen falta sin llamar a los proveedores.
 El `.env` local no configura el Worker. Para habilitar cada proveedor en Telegram, desde
 `telegram-worker` puedes consultar los nombres de secretos existentes con
@@ -734,10 +742,12 @@ Configura los secretos necesarios de forma interactiva, sin poner valores en com
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put GROQ_API_KEY
 npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler secret put DEEPSEEK_API_KEY
 ```
 
 Configura solo los que vayas a utilizar. Cada proveedor también necesita modelos aprobados
-en la vista D1; una credencial por sí sola no los crea.
+en la vista D1; una credencial por sí sola no los crea. DeepSeek es la excepción: usa el
+modelo fijo `deepseek-flash` (configurable con `DEEPSEEK_MODEL`) y no depende del catálogo.
 
 ## 🧠 Catálogo de modelos IA
 
@@ -756,25 +766,30 @@ informado o si el proveedor no ofrece metadatos suficientes para identificarlo.
 Google y Groq requieren IDs autorizados explícitamente en `GEMINI_FREE_MODEL_IDS` y
 `GROQ_FREE_MODEL_IDS` después de verificarlos con la cuenta y el plan. OpenRouter
 requiere precio publicado cero para entrada y salida. Una respuesta exitosa no demuestra
-gratuidad; **no hay respaldo automático a modelos de pago**.
-Estas listas se usan en el refresco local, no son secretos del Worker: sin ellas no se
-prueban modelos de Google o Groq y el reemplazo del catálogo puede dejar esos proveedores
-vacíos. Conservarlas configuradas si se desea usar esos proveedores tras el refresco.
+gratuidad; **no hay respaldo automático a modelos de pago dentro del catálogo**.
+DeepSeek no forma parte del refresco: es un respaldo de pago con modelo fijo que solo
+se invoca después de los tres proveedores gratuitos y no se guarda en `catalogo_modelos_ia`.
+Las allowlists se leen del entorno y también de la tabla `configuracion` de D1
+(claves `GEMINI_FREE_MODEL_IDS` y `GROQ_FREE_MODEL_IDS`); el refresco guarda allí la
+unión de ambas para que una corrida posterior sin `.env` no quede sin candidatos.
 
-Para cada proveedor, el proceso prueba candidatos uno a uno hasta obtener cinco respuestas
-con texto o realizar diez pruebas; espera un segundo entre intentos y limita cada llamada
-a diez segundos. Ante 429 o error de autenticación deja de probar ese proveedor. Ordena
-los éxitos por latencia y desempata por ID, sin usar IA para decidir el ranking. Las
-pruebas confirman solo que se recibió texto en ese momento; no garantizan calidad ni
-disponibilidad futura. La fecha no caduca automáticamente. Se recomienda revisar manualmente
-cada 8–15 días; no se bloquea una ejecución anticipada ni se programa una automática.
+Para cada proveedor, el proceso prueba hasta doce candidatos uno a uno hasta obtener
+cinco respuestas con texto; espera un segundo entre intentos y limita cada llamada a
+diez segundos. Ante 429 espera cinco segundos y continúa con el siguiente candidato,
+porque el límite suele ser por modelo; solo un error de autenticación, de saldo o un 403
+detiene ese proveedor. Ordena los éxitos por latencia y desempata por ID, sin usar IA para
+decidir el ranking. Las pruebas confirman solo que se recibió texto en ese momento; no
+garantizan calidad ni disponibilidad futura. La fecha no caduca automáticamente. Se
+recomienda revisar manualmente cada 8–15 días; no se bloquea una ejecución anticipada ni
+se programa una automática.
 
-**El refresco reemplaza físicamente el catálogo de cada proveedor**, incluso cuando falla
-su descubrimiento; si no hay éxitos, ese proveedor queda vacío. Un modelo que falle en
-una llamada normal también se elimina, incluso por un 429 o error temporal. Esto puede
-dejar la cascada sin modelos y Telegram sin IA hasta un refresco manual exitoso. Antes
-de migrar o actualizar el D1 remoto, respalda las tablas del catálogo; no ejecutes dos
-refrescos simultáneos. Los errores se registran y una corrida parcial sale con error.
+**El refresco reemplaza el catálogo de cada proveedor** cuando obtiene al menos un modelo
+verificado. Si el descubrimiento funciona pero ningún candidato pasa las pruebas y ese
+proveedor ya tenía modelos, la corrida conserva el catálogo anterior y lo marca como
+`preserved_previous` en lugar de dejarlo vacío. Un modelo que falle en una llamada normal
+también se elimina, incluso por un 429 o error temporal. Antes de migrar o actualizar el
+D1 remoto, respalda las tablas del catálogo; no ejecutes dos refrescos simultáneos. Los
+errores se registran y una corrida parcial o con catálogo conservado sale con error.
 
 Para una instalación existente, aplica primero las migraciones anteriores indicadas en
 [Configurar Cloudflare D1](#configurar-cloudflare-d1) y, si aún no está aplicada, la
@@ -820,7 +835,7 @@ Las llamadas de prueba consumen cuota de los proveedores. El historial local
 modelos seleccionados y resultado de escritura; conserva hasta 2.000 entradas y está
 excluido de Git. No guarda claves ni prompts.
 
-La cascada local y Telegram comparten el núcleo Google → Groq → OpenRouter; Telegram usa
+La cascada local y Telegram comparten el núcleo Google → Groq → OpenRouter → DeepSeek; Telegram usa
 el binding D1 y los secretos del Worker. `/modelos` y la salida del refresco muestran
 último intento y último éxito por proveedor en hora de Costa Rica. El éxito exige una
 corrida completa; una corrida parcial conserva la fecha del último éxito completo.
@@ -828,6 +843,15 @@ corrida completa; una corrida parcial conserva la fecha del último éxito compl
 fallo de autenticación detiene el proveedor; errores 4xx no recuperables detienen la
 solicitud, mientras que errores transitorios se reintentan una vez. No hay caché local
 de catálogo entre llamadas, para no reutilizar modelos eliminados por otro proceso.
+
+DeepSeek solo se llama si los tres proveedores gratuitos fallan o no están configurados,
+y su consumo se factura a la cuenta de DeepSeek (precios y cuotas en
+[api-docs.deepseek.com](https://api-docs.deepseek.com/quick_start/pricing/)). El
+razonamiento está desactivado por defecto para reducir latencia y costo; con
+`DEEPSEEK_THINKING=enabled` se activa y `DEEPSEEK_REASONING_EFFORT` elige `low`, `high` o
+`max`. Un 402 (saldo insuficiente) o un 429 pasan el control al siguiente proveedor y, al
+ser el último, la solicitud termina con el listado de errores. `/modelos` muestra el
+modelo de DeepSeek y si la clave está presente.
 
 La comprobación manual `npm --prefix .\ai-fallback run check:manual` hace una llamada real,
 consume cuota y puede eliminar de D1 un modelo fallido. No es una prueba aislada.
