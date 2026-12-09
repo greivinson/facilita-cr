@@ -6,6 +6,9 @@
 import { exportAdidasDailyPromos, huntAdidasDeals } from './hunters/adidas.js';
 import { exportNikeDailyPromos, huntNikeDeals, NIKE_COLLECTION_NAMES } from './hunters/nike.js';
 import { exportSimonDailyPromos, huntSimonDeals, parseSimonQuotas, resolveSimonQuotas } from './hunters/simon.js';
+import {
+  exportAeropostaleDailyPromos, huntAeropostaleDeals, parseAeroQuotas, resolveAeroQuotas,
+} from './hunters/simon-aeropostale.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -309,14 +312,51 @@ async function runAdidasHunter(options = {}, dependencies = {}) {
   return results;
 }
 
+const API_STORES = Object.freeze({
+  nike: {
+    provider: 'Nike',
+    hunt: huntNikeDeals,
+    huntDependency: 'huntNikeDeals',
+    export: exportNikeDailyPromos,
+    exportDependency: 'exportNikeManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 10, maxPages: options.nikeMaxPages ?? 4,
+      maxSizeChecks: options.nikeMaxSizeChecks ?? 30, collections: options.nikeCollections,
+    }),
+    extraManifestOptions: () => ({}),
+  },
+  simon: {
+    provider: 'Simon',
+    hunt: huntSimonDeals,
+    huntDependency: 'huntSimonDeals',
+    export: exportSimonDailyPromos,
+    exportDependency: 'exportSimonManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 10, maxPages: options.simonMaxPages ?? 20,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.simonQuotas }),
+  },
+  aero: {
+    provider: 'Simon-Aeropostale',
+    hunt: huntAeropostaleDeals,
+    huntDependency: 'huntAeropostaleDeals',
+    export: exportAeropostaleDailyPromos,
+    exportDependency: 'exportAeropostaleManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 10, maxPages: options.aeroMaxPages ?? 20,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.aeroQuotas }),
+  },
+});
+
 async function runApiHunter(store, options = {}, dependencies = {}) {
+  const definition = API_STORES[store];
+  if (!definition) throw new TypeError(`Tienda API desconocida: ${store}.`);
+  const { provider } = definition;
   const isNike = store === 'nike';
-  const provider = isNike ? 'Nike' : 'Simon';
   const getSettings = dependencies.getSettings ?? getOperationalSettings;
-  const huntDeals = isNike ? dependencies.huntNikeDeals ?? huntNikeDeals : dependencies.huntSimonDeals ?? huntSimonDeals;
-  const exportManifest = isNike
-    ? dependencies.exportNikeManifest ?? exportNikeDailyPromos
-    : dependencies.exportSimonManifest ?? exportSimonDailyPromos;
+  const huntDeals = dependencies[definition.huntDependency] ?? definition.hunt;
+  const exportManifest = dependencies[definition.exportDependency] ?? definition.export;
   const persistScan = dependencies.persistScan ?? syncHuntedDeals;
   const reconcileManifest = dependencies.reconcileManifest ?? reconcilePromoManifest;
   const logFailure = dependencies.logFailure ?? writeFailureLog;
@@ -324,18 +364,16 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
   const results = { timestamp: new Date().toISOString(), scanRunId, errors: [], stores: {} };
   try {
     const config = await getSettings();
-    const deals = await huntDeals(isNike
-      ? {
-        minDiscount: options.minDiscount ?? 10, maxPages: options.nikeMaxPages ?? 4,
-        maxSizeChecks: options.nikeMaxSizeChecks ?? 30, collections: options.nikeCollections,
-      }
-      : { minDiscount: options.minDiscount ?? 10, maxPages: options.simonMaxPages ?? 20 });
+    const deals = await huntDeals(definition.buildOptions(options));
     const meta = deals.meta ?? {};
     results.scan = {
       provider, blocked: meta.blocked === true, blockedStatus: meta.blockedStatus ?? null,
       challengeDetected: meta.challengeDetected === true, pagesScanned: meta.pagesScanned ?? 0,
       sizesChecked: meta.sizesChecked ?? 0, error: meta.error ?? null, failures: meta.failures ?? [],
-      ...(!isNike ? { sizeWarnings: meta.sizeWarnings ?? [] } : {}),
+      ...(!isNike ? {
+        sizeWarnings: meta.sizeWarnings ?? [],
+        ...(meta.priceWarnings?.length ? { priceWarnings: meta.priceWarnings } : {}),
+      } : {}),
     };
     for (const failure of meta.failures ?? []) {
       results.errors.push({ step: `${store}-${failure.stage}`, hunter: provider, ...failure });
@@ -348,7 +386,7 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
     }));
     try {
       results.manifestPath = await exportManifest(results.stores[store], {
-        scanRunId, scanMeta: meta, ...(!isNike ? { quotas: options.simonQuotas } : {}),
+        scanRunId, scanMeta: meta, ...definition.extraManifestOptions(options),
       });
       console.log(`🖼️ Manifiesto ${provider}: ${results.manifestPath}`);
     } catch (error) {
@@ -393,12 +431,16 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
 
 export async function runSaleHunter(options = {}, dependencies = {}) {
   const store = options.store ?? 'all';
-  if (!['all', 'adidas', 'nike', 'simon'].includes(store)) {
-    throw new TypeError('Tienda inválida: use all, adidas, nike o simon.');
+  if (!['all', 'adidas', 'nike', 'simon', 'aero'].includes(store)) {
+    throw new TypeError('Tienda inválida: use all, adidas, nike, simon o aero.');
   }
   if (options.simonQuotas !== undefined) {
     if (store !== 'simon') throw new TypeError('Las cuotas Simon requieren --store=simon.');
     resolveSimonQuotas(options.simonQuotas);
+  }
+  if (options.aeroQuotas !== undefined) {
+    if (store !== 'aero') throw new TypeError('Las cuotas de Aeropostale requieren --store=aero.');
+    resolveAeroQuotas(options.aeroQuotas);
   }
   const runs = {};
   const runStore = async (name, runner) => {
@@ -426,6 +468,7 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   if (store === 'all' || store === 'adidas') runs.adidas = await runStore('adidas', runAdidasHunter);
   if (store === 'all' || store === 'nike') runs.nike = await runStore('nike', (opts, deps) => runApiHunter('nike', opts, deps));
   if (store === 'simon') runs.simon = await runStore('simon', (opts, deps) => runApiHunter('simon', opts, deps));
+  if (store === 'aero') runs.aero = await runStore('aero', (opts, deps) => runApiHunter('aero', opts, deps));
   if (store !== 'all') return runs[store];
   return {
     timestamp: runs.adidas.timestamp,
@@ -443,9 +486,13 @@ function parseArguments(args) {
   for (const arg of args) {
     const [key, value, ...extra] = arg.split('=');
     if (extra.length || !value) throw new TypeError(`Opción inválida: ${arg}`);
-    if (key === '--store' && ['all', 'adidas', 'nike', 'simon'].includes(value)) options.store = value;
+    if (key === '--store' && ['all', 'adidas', 'nike', 'simon', 'aero'].includes(value)) options.store = value;
     else if (key === '--simon-cuotas' && options.simonQuotas === undefined) {
       options.simonQuotas = parseSimonQuotas(value);
+    } else if (key === '--aero-cuotas' && options.aeroQuotas === undefined) {
+      options.aeroQuotas = parseAeroQuotas(value);
+    } else if (key === '--aero-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.aeroMaxPages = Number(value);
     } else if (key === '--simon-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.simonMaxPages = Number(value);
     } else if (key === '--nike-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
