@@ -41,9 +41,43 @@ export const SIMON_BRANDS = Object.freeze({
     extraSizeOptions: Object.freeze(["men's pants size", "women's pants size", 'pants size', 'waist size']),
     skipUnverifiableColors: true,
   }),
+  fossil: Object.freeze({
+    key: 'fossil',
+    logLabel: 'Simon-Fossil',
+    provider: 'Simon-Fossil',
+    brand: 'Simon-Fossil',
+    productBrand: 'Fossil',
+    collection: '/collections/store-fossil/products.json',
+    titlePattern: /^fossil\b/i,
+    // La joyeria de Fossil no siempre empieza con la marca en el titulo; el tag la identifica.
+    brandTag: 'brand_fossil',
+    pageSize: 250,
+    defaultQuotas: Object.freeze({ relojes: 30, joyeria: 20, bolsos: 13, accesorios: 10 }),
+    extraSizeOptions: Object.freeze([]),
+    skipUnverifiableColors: true,
+    // Fossil no vende ropa ni calzado y su hogar/viaje son bolsos de viaje.
+    groupFor(category) {
+      const parts = typeof category === 'string' ? category.trim().toLowerCase().split('/') : [];
+      if (parts.some((part) => part.includes('watch'))) return 'relojes';
+      if (parts.some((part) => part.includes('jewel'))) return 'joyeria';
+      if (parts[0] === 'home' || parts[1] === 'handbags') return 'bolsos';
+      return 'accesorios';
+    },
+  }),
 });
 
 const MAX_PRICE_WARNINGS = 20;
+const DEFAULT_MAX_RETRIES = 2;
+const MAX_RETRY_AFTER_MS = 120_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Solo se respeta la espera que indica el servidor; no se evaden bloqueos ni verificaciones.
+function retryAfterMilliseconds(response) {
+  const header = response?.headers?.get('retry-after');
+  if (typeof header !== 'string' || !/^\d+$/.test(header.trim())) return null;
+  const milliseconds = Number(header.trim()) * 1000;
+  return Number.isFinite(milliseconds) ? milliseconds : null;
+}
 
 export function getSimonBrand(brandKey) {
   const brand = SIMON_BRANDS[brandKey];
@@ -84,7 +118,9 @@ export function parseQuotas(brandKey, value) {
   return resolveQuotas(brandKey, overrides);
 }
 
-export function categoryGroup(category) {
+export function categoryGroup(category, brandKey) {
+  const groupFor = SIMON_BRANDS[String(brandKey ?? '').trim().toLowerCase()]?.groupFor;
+  if (groupFor) return groupFor(category);
   const parts = typeof category === 'string' ? category.trim().toLowerCase().split('/') : [];
   if (parts[0] === 'home') return 'hogar-viaje';
   if (!['men', 'women', 'kids'].includes(parts[0])) return 'otros';
@@ -96,7 +132,7 @@ export function categoryGroup(category) {
   return Object.hasOwn(groups, parts[1]) ? groups[parts[1]] : 'otros';
 }
 
-export function selectPromos(deals, quotas, scanMeta) {
+export function selectPromos(deals, quotas, scanMeta, brandKey) {
   const groups = Object.fromEntries(Object.entries(quotas).map(([group, quota]) =>
     [group, { quota, available: 0, selected: 0, shortfall: 0 }]));
   const ids = new Set();
@@ -108,7 +144,7 @@ export function selectPromos(deals, quotas, scanMeta) {
       throw new Error(`Oferta inválida o duplicada: ${String(deal.id)}.`);
     }
     ids.add(deal.id);
-    const group = categoryGroup(deal.category);
+    const group = categoryGroup(deal.category, brandKey);
     const stats = groups[group];
     stats.available++;
     if (stats.selected < stats.quota) {
@@ -165,6 +201,15 @@ function genericSizeValues(values) {
     typeof value === 'string' && value.trim() !== '' && value.trim().length <= 30);
 }
 
+// Algunas marcas de Simon no repiten el nombre en el titulo; su tag de marca es la garantia.
+function matchesBrand(product, brand) {
+  if (typeof product.title !== 'string') return false;
+  if (brand.titlePattern.test(product.title.trim())) return true;
+  if (!brand.brandTag) return false;
+  return Array.isArray(product.tags) &&
+    product.tags.some((tag) => String(tag).trim().toLowerCase() === brand.brandTag);
+}
+
 function sizeOption(product, id, warnings, brand) {
   const category = product.product_type || '';
   if (!/(?:^|\/)(?:clothing|shoes)(?:\/|$)/i.test(category)) return null;
@@ -196,7 +241,7 @@ function sizeOption(product, id, warnings, brand) {
 
 export function normalizeProduct(product, brand, minDiscount, warnings, priceWarnings = []) {
   const id = productId(product.id);
-  if (typeof product.title !== 'string' || !brand.titlePattern.test(product.title.trim()) ||
+  if (!matchesBrand(product, brand) ||
       typeof product.handle !== 'string' || !/^[a-z0-9-]+$/.test(product.handle) ||
       !Array.isArray(product.options) || !Array.isArray(product.variants) ||
       product.variants.length === 0 || product.variants.length >= 250) {
@@ -289,10 +334,12 @@ export function normalizeProduct(product, brand, minDiscount, warnings, priceWar
 
 export async function huntBrandDeals(brandKey, {
   minDiscount = 10, maxPages = 20, httpClient = saleHunterHttpClient,
+  maxRetries = DEFAULT_MAX_RETRIES, sleepImpl = sleep,
 } = {}) {
   const brand = getSimonBrand(brandKey);
   if (!Number.isFinite(minDiscount) || minDiscount < 0 || minDiscount > 100 ||
-      !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100) {
+      !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100 ||
+      !Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 5) {
     throw new TypeError(`Límites de ${brand.logLabel} inválidos.`);
   }
   const meta = {
@@ -301,21 +348,31 @@ export async function huntBrandDeals(brandKey, {
   };
   const products = new Map();
   const request = async (url) => {
-    const result = await httpClient.request(url, { readBody: (response) => response.json() });
-    if (result.response.url && new URL(result.response.url).origin !== ORIGIN) {
-      throw new Error('Simon redirigió la solicitud a otro dominio.');
+    for (let attempt = 0; ; attempt++) {
+      const result = await httpClient.request(url, { readBody: (response) => response.json() });
+      if (result.response.url && new URL(result.response.url).origin !== ORIGIN) {
+        throw new Error('Simon redirigió la solicitud a otro dominio.');
+      }
+      if (result.response.status === 429 && attempt < maxRetries) {
+        const waitMs = retryAfterMilliseconds(result.response);
+        if (waitMs !== null && waitMs <= MAX_RETRY_AFTER_MS) {
+          console.warn(`⏳ ${brand.logLabel}: HTTP 429; reintento ${attempt + 1}/${maxRetries} en ${waitMs / 1000} s.`);
+          await sleepImpl(waitMs);
+          continue;
+        }
+      }
+      if (result.response.status !== 200) {
+        const error = new Error(`Simon respondió HTTP ${result.response.status}.`);
+        error.status = result.response.status;
+        error.response = result.diagnostic;
+        error.blocked = [401, 403, 429].includes(error.status);
+        throw error;
+      }
+      if (!result.body || typeof result.body !== 'object' || Array.isArray(result.body)) {
+        throw new Error('Simon devolvió JSON inválido.');
+      }
+      return result.body;
     }
-    if (result.response.status !== 200) {
-      const error = new Error(`Simon respondió HTTP ${result.response.status}.`);
-      error.status = result.response.status;
-      error.response = result.diagnostic;
-      error.blocked = [401, 403, 429].includes(error.status);
-      throw error;
-    }
-    if (!result.body || typeof result.body !== 'object' || Array.isArray(result.body)) {
-      throw new Error('Simon devolvió JSON inválido.');
-    }
-    return result.body;
   };
   try {
     const metaData = await request(`${ORIGIN}/meta.json`);
@@ -378,7 +435,7 @@ export async function exportBrandDailyPromos(brandKey, deals, options = {}) {
   const brand = getSimonBrand(brandKey);
   const quotas = resolveQuotas(brandKey, options.quotas);
   const scanMeta = options.scanMeta ?? deals.meta ?? {};
-  const { selected, categorySummary } = selectPromos(deals, quotas, scanMeta);
+  const { selected, categorySummary } = selectPromos(deals, quotas, scanMeta, brandKey);
   const file = await exportDailyPromos(selected, {
     ...options,
     rootDirectory: options.rootDirectory === undefined ? ROOT : options.rootDirectory,

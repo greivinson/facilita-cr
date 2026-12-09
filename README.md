@@ -11,7 +11,7 @@ Los costos y límites dependen de los planes vigentes de Cloudflare y de cada pr
 ## 🏗️ Arquitectura
 
 ```text
-Adidas US, Nike US y Simon US (Coach Outlet y Aeropostale)
+Adidas US, Nike US y Simon US (Coach Outlet, Aeropostale y Fossil)
    │ catálogo y disponibilidad
    ▼
 Sale Hunter ──────► promos.json local ──────► Job de imágenes
@@ -38,11 +38,11 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) consulta la configuración
    operativa en D1 y ejecuta Adidas y Nike por separado. Adidas usa sesión local y Playwright;
    Nike consulta sus API públicas. Simon consulta el catálogo público de Shopify para
-   Coach Outlet y Aeropostale cuando se seleccionan explícitamente. Filtran y ordenan
+   Coach Outlet, Aeropostale y Fossil cuando se seleccionan explícitamente. Filtran y ordenan
    ofertas, eliminan IDs repetidos y verifican las tallas disponibles cuando es posible.
    No descargan imágenes.
 2. **Archivo local.** El orquestador escribe hasta 30 promociones de Adidas o Nike, o hasta
-   la suma de las cuotas de Simon o Aeropostale, con precios, tallas,
+   la suma de las cuotas de Simon, Aeropostale o Fossil, con precios, tallas,
    enlaces, `scanRunId` y estado en `<raíz>\<tienda>\YYYY-MM-DD\promos.json`, usando la
    fecha de Costa Rica. La ruta diaria es compartida por las corridas del mismo día, por
    lo que una corrida posterior reemplaza el manifiesto anterior. El archivo incluye URLs,
@@ -64,7 +64,7 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 El manifiesto se escribe antes de sincronizar y conciliar D1; archivo y base de datos no
 comparten una transacción. Los errores se registran y la corrida puede quedar incompleta;
 consulta el estado y los reportes antes de continuar. La ejecución independiente
-`hunt:adidas`, `hunt:nike`, `hunt:simon` y `hunt:aero` no sincronizan ni concilian las
+`hunt:adidas`, `hunt:nike`, `hunt:simon`, `hunt:aero` y `hunt:fossil` no sincronizan ni concilian las
 promociones; ver [Sale Hunter de Adidas](#sale-hunter-de-adidas),
 [Nike](#sale-hunter-de-nike) y [Simon](#sale-hunter-de-simon).
 
@@ -133,6 +133,7 @@ facilita-cr/
 │   ├── hunters/simon.js          # Coach Outlet por color y precio
 │   ├── hunters/simon-shopify.js  # Motor Shopify de Simon por marca
 │   ├── hunters/simon-aeropostale.js # Aeropostale por color y precio
+│   ├── hunters/simon-fossil.js   # Fossil por color y precio
 │   ├── scripts/refresh-session.js # Actualiza buildId/cabeceras con navegador visible
 │   ├── image-downloader.js       # Descarga y conversión individual/en lote
 │   ├── index.js                  # Orquestación y sincronización D1
@@ -539,7 +540,7 @@ manifiestos de Adidas.
 
 ### Sale Hunter de Simon
 
-Simon (shop.simon.com) soporta dos marcas: Coach Outlet y Aeropostale. Cada una
+Simon (shop.simon.com) soporta tres marcas: Coach Outlet, Aeropostale y Fossil. Cada una
 escribe su propio manifiesto y usa un `provider` distinto en D1, por lo que pueden
 correr el mismo día sin sobrescribirse. Desde `sale-hunter`:
 
@@ -569,16 +570,32 @@ npm run hunt:aero -- "--aero-cuotas=ropa:20"
 npm start -- --store=aero "--aero-cuotas=ropa:20,otros:2"
 ```
 
-`npm start` sin opciones sigue ejecutando Adidas y Nike; Simon y Aeropostale se
+Fossil tiene los suyos, con grupos adaptados a su catálogo:
+
+```powershell
+# Solo manifiesto local; no sincroniza ni concilia promociones en D1.
+npm run hunt:fossil
+# Corrida completa con sincronización y conciliación D1 (provider Simon-Fossil).
+npm start -- --store=fossil
+# Limitar páginas o cambiar el descuento mínimo.
+npm start -- --store=fossil --fossil-pages=2 --min-discount=20
+# Cuotas propias de Fossil.
+npm run hunt:fossil -- "--fossil-cuotas=joyeria:20"
+npm start -- --store=fossil "--fossil-cuotas=joyeria:20,bolsos:10"
+```
+
+`npm start` sin opciones sigue ejecutando Adidas y Nike; Simon, Aeropostale y Fossil se
 ejecutan solo de forma explícita. El catálogo
 público Shopify se consulta sin clave ni sesión; se verifica la moneda USD en
-`meta.json`. Coach Outlet consulta hasta 20 páginas de 48 productos; Aeropostale usa
-páginas de 250 porque su catálogo es pequeño (una sola solicitud). Si se
+`meta.json`. Coach Outlet consulta hasta 20 páginas de 48 productos; Aeropostale y
+Fossil usan páginas de 250 porque sus catálogos son pequeños (una a tres solicitudes). Si se
 alcanza el límite con una página llena, la corrida queda incompleta. Los productos
 repetidos se deduplican, pero un catálogo que cambia durante la paginación puede
 omitir productos. Ante un bloqueo, desafío, moneda distinta o datos ambiguos se
-registra el error y no se intenta eludir la restricción. Simon puede cambiar o
-limitar el acceso en cualquier momento.
+registra el error y no se intenta eludir la restricción. Un `429` con `Retry-After` de
+hasta 120 s se reintenta como máximo dos veces por solicitud, respetando la espera
+indicada; si el límite persiste, o no indica un tiempo válido, la corrida se detiene.
+Simon puede cambiar o limitar el acceso en cualquier momento.
 
 Cada oferta representa un producto y color, con el menor precio disponible.
 Las tallas mostradas son solo las disponibles para ese precio y precio original,
@@ -594,12 +611,14 @@ disponible. Precio y disponibilidad pueden cambiar antes de comprar.
 Las cuotas predeterminadas de **Coach Outlet** son `ropa:20`, `calzado:20`, `bolsos:10`,
 `accesorios:5`, `hogar-viaje:3`, `joyeria:10` y `otros:5` (máximo 73). Las de
 **Aeropostale** son `ropa:50` y `otros:5` (máximo 55), porque su catálogo actual es
-solo de ropa. Se prioriza
+solo de ropa. Las de **Fossil** son `relojes:30`, `joyeria:20`, `bolsos:13` y
+`accesorios:10` (máximo 73): su catálogo es de relojes, joyería, bolsos y accesorios,
+sin ropa, calzado ni hogar. Se prioriza
 el descuento dentro de cada grupo; cada color cuenta por separado. Si falta oferta
-en un grupo, no se completa con otros. `home/*` se clasifica como hogar/viaje,
-incluso si contiene bolsos. Las rutas que contienen un segmento de relojes
-(`watch`, como `women/accessories/womens-watches/watch-bands`) se clasifican como
-joyería. El manifiesto conserva la categoría original, añade
+en un grupo, no se completa con otros. En Coach Outlet y Aeropostale, `home/*` se
+clasifica como hogar/viaje, incluso si contiene bolsos, y las rutas que contienen un
+segmento de relojes (`watch`, como `women/accessories/womens-watches/watch-bands`) se
+clasifican como joyería. El manifiesto conserva la categoría original, añade
 `categoryGroup` y muestra en `categorySummary` la cuota, disponibles, seleccionadas
 y faltantes por grupo. Las cifras se refieren a lo escaneado, y `scanComplete`
 indica si el escaneo terminó sin errores. Las cuotas aceptan enteros no negativos,
@@ -608,16 +627,26 @@ incluido cero; nombres desconocidos, repetidos o valores inválidos se rechazan.
 Aeropostale reconoce `Men's Pants Size`, `Women's Pants Size`, `Pants Size` y
 `Waist Size` con valores como `"30 x 32"`, `"US 28 Regular"` o `"27\" Waist"`;
 solo valida que el valor no esté vacío, no supere 30 caracteres y no se repita.
-Cuando un color no tiene precio comparativo verificable, Aeropostale omite ese color
-y lo registra en `scanStatus.priceWarnings`; Coach Outlet conserva la regla estricta
-que descarta el producto completo. En ambos casos los avisos de talla se guardan en
+Cuando un color no tiene precio comparativo verificable, Aeropostale y Fossil omiten
+ese color y lo registran en `scanStatus.priceWarnings`; Coach Outlet conserva la regla estricta
+que descarta el producto completo. En todos los casos los avisos de talla se guardan en
 `scanStatus.sizeWarnings`.
 
+Fossil identifica sus productos por el prefijo `Fossil` del título o, si falta, por el
+tag `brand_Fossil` de Shopify: parte de su joyería no repite la marca en el título. Su
+catálogo actual no declara opciones de talla, así que las promociones quedan con
+`sizesChecked: false` y los diseños muestran «Consultar tallas». Fossil no usa los
+grupos de Coach: cualquier ruta con un segmento `watch` va a `relojes`, cualquier
+segmento `jewel*` (incluida `men/accessories/mens-jewelry`) va a `joyeria`, y
+`home/*` y `handbags` van a `bolsos`; el resto (gafas, billeteras, tarjeteros, cinturones)
+va a `accesorios`.
+
 Los comandos escriben las promociones seleccionadas en
-`<raíz>\simon\YYYY-MM-DD\promos.json` (Coach Outlet) y
-`<raíz>\simon-aeropostale\YYYY-MM-DD\promos.json` (Aeropostale); una corrida posterior
+`<raíz>\simon\YYYY-MM-DD\promos.json` (Coach Outlet),
+`<raíz>\simon-aeropostale\YYYY-MM-DD\promos.json` (Aeropostale) y
+`<raíz>\simon-fossil\YYYY-MM-DD\promos.json` (Fossil); una corrida posterior
 del mismo día puede reemplazar ese archivo. En D1, Coach Outlet usa el proveedor
-`Simon` y Aeropostale `Simon-Aeropostale`. Configura `SIMON_EXPORT_DIR` o
+`Simon`, Aeropostale `Simon-Aeropostale` y Fossil `Simon-Fossil`. Configura `SIMON_EXPORT_DIR` o
 `FACILITA_EXPORT_DIR` para
 la raíz y usa la misma raíz con `image-job`. Desde `image-job`, `npm run daily`
 procesa los manifiestos de la fecha actual de Costa Rica y genera diseños.
@@ -705,6 +734,8 @@ npm run daily -- --only=simon-aeropostale
 # Separar las dos fases del proceso:
 npm run daily -- --only=simon-aeropostale --skip-artwork   # solo descarga
 npm run daily -- --only=simon-aeropostale --only-artwork   # solo plantilla
+# Varias carpetas a la vez:
+npm run daily -- --only=simon-aeropostale,simon-fossil
 ```
 
 `--only` filtra por nombre de carpeta y falla indicando las carpetas disponibles si

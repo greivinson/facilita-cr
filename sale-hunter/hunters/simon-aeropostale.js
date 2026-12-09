@@ -17,7 +17,7 @@ export function parseAeroQuotas(value) {
 }
 
 export function selectAeroPromos(deals, quotas, scanMeta) {
-  return selectPromos(deals, quotas, scanMeta);
+  return selectPromos(deals, quotas, scanMeta, BRAND);
 }
 
 export async function huntAeropostaleDeals(options = {}) {

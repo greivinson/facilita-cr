@@ -17,7 +17,7 @@ export function parseSimonQuotas(value) {
 }
 
 export function selectSimonPromos(deals, quotas, scanMeta) {
-  return selectPromos(deals, quotas, scanMeta);
+  return selectPromos(deals, quotas, scanMeta, BRAND);
 }
 
 export async function huntSimonDeals(options = {}) {

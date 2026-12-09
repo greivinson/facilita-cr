@@ -9,6 +9,9 @@ import { exportSimonDailyPromos, huntSimonDeals, parseSimonQuotas, resolveSimonQ
 import {
   exportAeropostaleDailyPromos, huntAeropostaleDeals, parseAeroQuotas, resolveAeroQuotas,
 } from './hunters/simon-aeropostale.js';
+import {
+  exportFossilDailyPromos, huntFossilDeals, parseFossilQuotas, resolveFossilQuotas,
+} from './hunters/simon-fossil.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -347,6 +350,17 @@ const API_STORES = Object.freeze({
     }),
     extraManifestOptions: (options) => ({ quotas: options.aeroQuotas }),
   },
+  fossil: {
+    provider: 'Simon-Fossil',
+    hunt: huntFossilDeals,
+    huntDependency: 'huntFossilDeals',
+    export: exportFossilDailyPromos,
+    exportDependency: 'exportFossilManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 10, maxPages: options.fossilMaxPages ?? 20,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.fossilQuotas }),
+  },
 });
 
 async function runApiHunter(store, options = {}, dependencies = {}) {
@@ -431,8 +445,8 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
 
 export async function runSaleHunter(options = {}, dependencies = {}) {
   const store = options.store ?? 'all';
-  if (!['all', 'adidas', 'nike', 'simon', 'aero'].includes(store)) {
-    throw new TypeError('Tienda inválida: use all, adidas, nike, simon o aero.');
+  if (!['all', 'adidas', 'nike', 'simon', 'aero', 'fossil'].includes(store)) {
+    throw new TypeError('Tienda inválida: use all, adidas, nike, simon, aero o fossil.');
   }
   if (options.simonQuotas !== undefined) {
     if (store !== 'simon') throw new TypeError('Las cuotas Simon requieren --store=simon.');
@@ -441,6 +455,10 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   if (options.aeroQuotas !== undefined) {
     if (store !== 'aero') throw new TypeError('Las cuotas de Aeropostale requieren --store=aero.');
     resolveAeroQuotas(options.aeroQuotas);
+  }
+  if (options.fossilQuotas !== undefined) {
+    if (store !== 'fossil') throw new TypeError('Las cuotas de Fossil requieren --store=fossil.');
+    resolveFossilQuotas(options.fossilQuotas);
   }
   const runs = {};
   const runStore = async (name, runner) => {
@@ -469,6 +487,7 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   if (store === 'all' || store === 'nike') runs.nike = await runStore('nike', (opts, deps) => runApiHunter('nike', opts, deps));
   if (store === 'simon') runs.simon = await runStore('simon', (opts, deps) => runApiHunter('simon', opts, deps));
   if (store === 'aero') runs.aero = await runStore('aero', (opts, deps) => runApiHunter('aero', opts, deps));
+  if (store === 'fossil') runs.fossil = await runStore('fossil', (opts, deps) => runApiHunter('fossil', opts, deps));
   if (store !== 'all') return runs[store];
   return {
     timestamp: runs.adidas.timestamp,
@@ -486,13 +505,17 @@ function parseArguments(args) {
   for (const arg of args) {
     const [key, value, ...extra] = arg.split('=');
     if (extra.length || !value) throw new TypeError(`Opción inválida: ${arg}`);
-    if (key === '--store' && ['all', 'adidas', 'nike', 'simon', 'aero'].includes(value)) options.store = value;
+    if (key === '--store' && ['all', 'adidas', 'nike', 'simon', 'aero', 'fossil'].includes(value)) options.store = value;
     else if (key === '--simon-cuotas' && options.simonQuotas === undefined) {
       options.simonQuotas = parseSimonQuotas(value);
     } else if (key === '--aero-cuotas' && options.aeroQuotas === undefined) {
       options.aeroQuotas = parseAeroQuotas(value);
+    } else if (key === '--fossil-cuotas' && options.fossilQuotas === undefined) {
+      options.fossilQuotas = parseFossilQuotas(value);
     } else if (key === '--aero-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.aeroMaxPages = Number(value);
+    } else if (key === '--fossil-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.fossilMaxPages = Number(value);
     } else if (key === '--simon-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.simonMaxPages = Number(value);
     } else if (key === '--nike-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
