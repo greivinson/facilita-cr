@@ -124,6 +124,24 @@ function validatePromo(promo) {
   ) throw new Error('La promoción no contiene título, precios o tallas válidos.');
 }
 
+// Algunas tiendas combinan la talla con el largo ("US 6 Long", "US 6 Regular",
+// "US 6 Short"). Para la tarjeta basta la talla base; el manifiesto y D1
+// conservan cada variante.
+const LENGTH_SUFFIX = /\s+(?:long|regular|short)$/i;
+
+export function displaySizes(sizes) {
+  if (!Array.isArray(sizes) || !sizes.length) return [];
+  const bases = new Map();
+  for (const size of sizes) {
+    const base = size.replace(LENGTH_SUFFIX, '').trim();
+    bases.set(base, (bases.get(base) ?? 0) + 1);
+  }
+  // Solo se agrupa cuando la misma talla aparece con más de un largo.
+  const grouped = [...bases].some(([, count]) => count > 1);
+  if (!grouped) return sizes;
+  return [...bases.keys()];
+}
+
 export async function generateArtworks({
   rootDirectory, manifestPath, imageResults, exchange, artworkSettings, renderer,
   copy = makePromoCopy,
@@ -183,7 +201,7 @@ export async function generateArtworks({
       if (!status) {
         copyData = await copy(promo);
         const discount = `Descuento registrado: ${promo.discountPercentage}%`;
-        const verifiedSizes = promo.sizesChecked ? promo.sizes : [];
+        const verifiedSizes = displaySizes(promo.sizesChecked ? promo.sizes : []);
         const sizes = verifiedSizes.length
           ? isShopifySimonProvider(manifest.provider) && promo.sizesSource === 'precio'
             ? 'Tallas a este precio:'

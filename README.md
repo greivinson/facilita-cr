@@ -700,7 +700,19 @@ npm run daily
 npm run daily -- "C:\ruta\Facilita-CR" png
 # Descarga otra vez las fotos, incluso si hay copias en caché:
 npm run daily -- --refresh
+# Solo las carpetas indicadas (coma para varias, sin distinguir mayúsculas):
+npm run daily -- --only=simon-aeropostale
+# Separar las dos fases del proceso:
+npm run daily -- --only=simon-aeropostale --skip-artwork   # solo descarga
+npm run daily -- --only=simon-aeropostale --only-artwork   # solo plantilla
 ```
+
+`--only` filtra por nombre de carpeta y falla indicando las carpetas disponibles si
+ninguna coincide. `--skip-artwork` omite la configuración de marca, el tipo de cambio,
+el renderer y la generación de diseños; `--only-artwork` sí descarga (el índice local
+marca las fotos existentes y no las vuelve a bajar), pero un fallo de descarga no
+impide generar la plantilla y no hace fallar la corrida. Ambos flags son mutuamente
+excluyentes y sin flags el comportamiento es el anterior.
 
 La raíz predeterminada es `C:\Users\angec\OneDrive\Documents\Facilita-CR`; también se puede
 configurar con `FACILITA_EXPORT_DIR`. El job busca `<raíz>\<hunter>\YYYY-MM-DD\promos.json`,
