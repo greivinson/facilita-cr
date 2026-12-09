@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import { OPERATIONAL_CONFIG_KEYS, parseOperationalSettings } from './config.js';
 import { costaRicaDate } from './date.js';
+import { isShopifySimonProvider } from './provider-brand.js';
 
 const execAsync = promisify(exec);
 const DB_NAME = 'facilita-cr';
@@ -142,7 +143,7 @@ export async function syncHuntedDeals(
       badge: deal.badge || '',
       totalCrcEstimado: deal.totalCrcEstimado ?? null,
       membersOnly: deal.membersOnly === true,
-      ...(providerKey === 'simon' ? { productId: deal.productId, productBrand: deal.productBrand, color: deal.color } : {}),
+      ...(isShopifySimonProvider(providerKey) ? { productId: deal.productId, productBrand: deal.productBrand, color: deal.color } : {}),
       sizesChecked: deal.sizesChecked === true,
       ...(deal.sizesChecked === true && typeof deal.sizesCheckedAt === 'string'
         ? { sizesCheckedAt: deal.sizesCheckedAt } : {}),
@@ -244,9 +245,9 @@ export async function syncHuntedDeals(
       if (!variant?.size) continue;
       const sizeSql = quoteSql(variant.size);
       const skuSql = variant.sku ? quoteSql(variant.sku) : 'NULL';
-      const variantIdSql = providerKey === 'simon' && variant.variantId
+      const variantIdSql = isShopifySimonProvider(providerKey) && variant.variantId
         ? quoteSql(String(variant.variantId)) : skuSql;
-      const colorSql = quoteSql(providerKey === 'simon' ? String(deal.color || '') : '');
+      const colorSql = quoteSql(isShopifySimonProvider(providerKey) ? String(deal.color || '') : '');
       const gtinColumn = hasGtins ? ', gtin' : '';
       const gtinValue = hasGtins ? `, ${variant.gtin ? quoteSql(variant.gtin) : 'NULL'}` : '';
       const gtinUpdate = hasGtins ? 'gtin = COALESCE(excluded.gtin, variantes_producto.gtin),' : '';

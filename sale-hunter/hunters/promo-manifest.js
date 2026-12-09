@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { costaRicaDate } from '../../shared/date.js';
+import { isShopifySimonProvider } from '../../shared/provider-brand.js';
 
 export async function exportDailyPromos(deals, {
   provider,
@@ -14,6 +15,7 @@ export async function exportDailyPromos(deals, {
 } = {}) {
   const outputDirectory = path.join(rootDirectory, provider.toLowerCase(), costaRicaDate(date));
   const outputFile = path.join(outputDirectory, 'promos.json');
+  const isSimonFamily = isShopifySimonProvider(provider);
   const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 30;
   const promos = deals.slice(0, safeLimit).map((deal) => ({
     id: deal.id,
@@ -30,7 +32,7 @@ export async function exportDailyPromos(deals, {
     sizesChecked: deal.sizesChecked,
     ...(deal.sizesChecked ? { sizesCheckedAt: deal.sizesCheckedAt, sizesSource: deal.sizesSource } : {}),
     ...(provider === 'Nike' && deal.badge ? { badge: deal.badge } : {}),
-    ...(provider === 'Simon' ? {
+    ...(isSimonFamily ? {
       productId: deal.productId, productBrand: deal.productBrand, color: deal.color,
       ...(deal.categoryGroup ? { categoryGroup: deal.categoryGroup } : {}),
     } : {}),
@@ -49,7 +51,8 @@ export async function exportDailyPromos(deals, {
     sizesChecked: scanMeta.sizesChecked ?? 0,
     error: scanMeta.error ?? null,
     failures: scanMeta.failures ?? [],
-    ...(provider === 'Simon' ? { sizeWarnings: scanMeta.sizeWarnings ?? [] } : {}),
+    ...(isSimonFamily ? { sizeWarnings: scanMeta.sizeWarnings ?? [] } : {}),
+    ...(isSimonFamily ? { priceWarnings: scanMeta.priceWarnings ?? [] } : {}),
   };
   await mkdir(outputDirectory, { recursive: true });
   await writeFile(outputFile, `${JSON.stringify({
@@ -59,7 +62,7 @@ export async function exportDailyPromos(deals, {
     provider,
     market: 'US',
     scanStatus,
-    ...(provider === 'Simon' && categorySummary ? { categorySummary } : {}),
+    ...(isSimonFamily && categorySummary ? { categorySummary } : {}),
     promos,
   }, null, 2)}\n`, 'utf8');
   return outputFile;

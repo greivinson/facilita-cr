@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { makePromoCopy } from './promo-copy.js';
 import { readIndex, relativePath, resolveStoredPath, writeIndex, writeJson } from './local-store.js';
+import { isShopifySimonProvider } from '../shared/provider-brand.js';
 
 const requireFromHunter = createRequire(new URL('../sale-hunter/package.json', import.meta.url));
 const TEMPLATE_PATH = fileURLToPath(new URL('./template.html', import.meta.url));
@@ -156,7 +157,7 @@ export async function generateArtworks({
         discountPercentage: promo.discountPercentage, sizesChecked: promo.sizesChecked, sizes: promo.sizes,
         ...(manifest.provider?.toLowerCase() === 'nike' && promo.sizesSource === 'pagina'
           ? { sizesSource: 'pagina' } : {}),
-        ...(manifest.provider?.toLowerCase() === 'simon' && promo.sizesSource === 'precio'
+        ...(isShopifySimonProvider(manifest.provider) && promo.sizesSource === 'precio'
           ? { sizesSource: 'precio' } : {}),
         priceCrc, tipoCambioCrc: rate, branding: artworkSettings.branding,
         originalHash: hash(imageBytes), templateHash: hash(artworkSettings.template),
@@ -184,7 +185,7 @@ export async function generateArtworks({
         const discount = `Descuento registrado: ${promo.discountPercentage}%`;
         const verifiedSizes = promo.sizesChecked ? promo.sizes : [];
         const sizes = verifiedSizes.length
-          ? manifest.provider?.toLowerCase() === 'simon' && promo.sizesSource === 'precio'
+          ? isShopifySimonProvider(manifest.provider) && promo.sizesSource === 'precio'
             ? 'Tallas a este precio:'
             : manifest.provider?.toLowerCase() === 'nike' && promo.sizesSource === 'pagina'
               ? 'Tallas visibles:'
