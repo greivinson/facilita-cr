@@ -15,12 +15,14 @@ const STRICT_SIZE_NAMES = ['waist size', 'hat size'];
 export const SIMON_BRANDS = Object.freeze({
   coach: Object.freeze({
     key: 'coach',
-    logLabel: 'Simon',
-    provider: 'Simon',
-    brand: 'Simon',
+    logLabel: 'Simon-Coach',
+    provider: 'Simon-Coach',
+    brand: 'Simon-Coach',
     productBrand: 'Coach Outlet',
     collection: '/collections/store-coach-outlet/products.json',
     titlePattern: /^coach outlet\b/i,
+    // La marca tambien viene en el tag de Shopify por si el titulo no la repite.
+    brandTag: 'brand_coach outlet',
     pageSize: 48,
     defaultQuotas: Object.freeze({
       ropa: 20, calzado: 20, bolsos: 10, accesorios: 5, 'hogar-viaje': 3, joyeria: 10, otros: 5,
@@ -62,6 +64,30 @@ export const SIMON_BRANDS = Object.freeze({
       if (parts.some((part) => part.includes('jewel'))) return 'joyeria';
       if (parts[0] === 'home' || parts[1] === 'handbags') return 'bolsos';
       return 'accesorios';
+    },
+  }),
+  'michael-kors': Object.freeze({
+    key: 'michael-kors',
+    logLabel: 'Simon-Michael-Kors',
+    provider: 'Simon-Michael-Kors',
+    brand: 'Simon-Michael-Kors',
+    productBrand: 'Michael Kors',
+    collection: '/collections/store-michael-kors/products.json',
+    titlePattern: /^michael kors\b/i,
+    // Los titulos de Michael Kors no llevan la marca; el tag es la unica garantia.
+    brandTag: 'brand_michael kors',
+    pageSize: 250,
+    defaultQuotas: Object.freeze({
+      bolsos: 30, calzado: 15, ropa: 10, relojes: 8, accesorios: 6, joyeria: 4,
+    }),
+    extraSizeOptions: Object.freeze([]),
+    skipUnverifiableColors: true,
+    groupFor(category) {
+      const parts = typeof category === 'string' ? category.trim().toLowerCase().split('/') : [];
+      if (parts.some((part) => part.includes('watch'))) return 'relojes';
+      if (parts.some((part) => part.includes('jewel'))) return 'joyeria';
+      const groups = { handbags: 'bolsos', shoes: 'calzado', clothing: 'ropa' };
+      return Object.hasOwn(groups, parts[1]) ? groups[parts[1]] : 'accesorios';
     },
   }),
 });

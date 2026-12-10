@@ -5,13 +5,16 @@
 
 import { exportAdidasDailyPromos, huntAdidasDeals } from './hunters/adidas.js';
 import { exportNikeDailyPromos, huntNikeDeals, NIKE_COLLECTION_NAMES } from './hunters/nike.js';
-import { exportSimonDailyPromos, huntSimonDeals, parseSimonQuotas, resolveSimonQuotas } from './hunters/simon.js';
+import { exportCoachDailyPromos, huntCoachDeals, parseCoachQuotas, resolveCoachQuotas } from './hunters/simon-coach.js';
 import {
   exportAeropostaleDailyPromos, huntAeropostaleDeals, parseAeroQuotas, resolveAeroQuotas,
 } from './hunters/simon-aeropostale.js';
 import {
   exportFossilDailyPromos, huntFossilDeals, parseFossilQuotas, resolveFossilQuotas,
 } from './hunters/simon-fossil.js';
+import {
+  exportMichaelKorsDailyPromos, huntMichaelKorsDeals, parseMichaelKorsQuotas, resolveMichaelKorsQuotas,
+} from './hunters/simon-michael-kors.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -328,18 +331,18 @@ const API_STORES = Object.freeze({
     }),
     extraManifestOptions: () => ({}),
   },
-  simon: {
-    provider: 'Simon',
-    hunt: huntSimonDeals,
-    huntDependency: 'huntSimonDeals',
-    export: exportSimonDailyPromos,
-    exportDependency: 'exportSimonManifest',
+  'simon-coach': {
+    provider: 'Simon-Coach',
+    hunt: huntCoachDeals,
+    huntDependency: 'huntCoachDeals',
+    export: exportCoachDailyPromos,
+    exportDependency: 'exportCoachManifest',
     buildOptions: (options) => ({
-      minDiscount: options.minDiscount ?? 10, maxPages: options.simonMaxPages ?? 20,
+      minDiscount: options.minDiscount ?? 10, maxPages: options.coachMaxPages ?? 20,
     }),
-    extraManifestOptions: (options) => ({ quotas: options.simonQuotas }),
+    extraManifestOptions: (options) => ({ quotas: options.coachQuotas }),
   },
-  aero: {
+  'simon-aeropostale': {
     provider: 'Simon-Aeropostale',
     hunt: huntAeropostaleDeals,
     huntDependency: 'huntAeropostaleDeals',
@@ -350,7 +353,7 @@ const API_STORES = Object.freeze({
     }),
     extraManifestOptions: (options) => ({ quotas: options.aeroQuotas }),
   },
-  fossil: {
+  'simon-fossil': {
     provider: 'Simon-Fossil',
     hunt: huntFossilDeals,
     huntDependency: 'huntFossilDeals',
@@ -360,6 +363,17 @@ const API_STORES = Object.freeze({
       minDiscount: options.minDiscount ?? 10, maxPages: options.fossilMaxPages ?? 20,
     }),
     extraManifestOptions: (options) => ({ quotas: options.fossilQuotas }),
+  },
+  'simon-michael-kors': {
+    provider: 'Simon-Michael-Kors',
+    hunt: huntMichaelKorsDeals,
+    huntDependency: 'huntMichaelKorsDeals',
+    export: exportMichaelKorsDailyPromos,
+    exportDependency: 'exportMichaelKorsManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 10, maxPages: options.mkMaxPages ?? 20,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.mkQuotas }),
   },
 });
 
@@ -443,22 +457,52 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
   return results;
 }
 
+const STORE_KEYS = Object.freeze([
+  'all', 'adidas', 'nike',
+  'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors',
+]);
+// Nombres cortos anteriores a la normalizacion; siguen aceptandose.
+const STORE_ALIASES = Object.freeze({
+  coach: 'simon-coach',
+  simon: 'simon-coach',
+  aero: 'simon-aeropostale',
+  fossil: 'simon-fossil',
+  mk: 'simon-michael-kors',
+});
+const STORE_ALIAS_HINT = 'coach/simon, aero, fossil y mk siguen aceptandose como alias';
+
+function invalidStoreMessage() {
+  return 'Tienda inválida: use all, adidas, nike, simon-coach, simon-aeropostale, simon-fossil o '
+    + `simon-michael-kors (${STORE_ALIAS_HINT}).`;
+}
+
+function normalizeStore(value) {
+  const key = String(value ?? 'all').trim().toLowerCase();
+  return STORE_ALIASES[key] ?? key;
+}
+
 export async function runSaleHunter(options = {}, dependencies = {}) {
-  const store = options.store ?? 'all';
-  if (!['all', 'adidas', 'nike', 'simon', 'aero', 'fossil'].includes(store)) {
-    throw new TypeError('Tienda inválida: use all, adidas, nike, simon, aero o fossil.');
-  }
-  if (options.simonQuotas !== undefined) {
-    if (store !== 'simon') throw new TypeError('Las cuotas Simon requieren --store=simon.');
-    resolveSimonQuotas(options.simonQuotas);
+  const store = normalizeStore(options.store);
+  if (!STORE_KEYS.includes(store)) throw new TypeError(invalidStoreMessage());
+  if (options.coachQuotas !== undefined) {
+    if (store !== 'simon-coach') throw new TypeError('Las cuotas de Coach requieren --store=simon-coach.');
+    resolveCoachQuotas(options.coachQuotas);
   }
   if (options.aeroQuotas !== undefined) {
-    if (store !== 'aero') throw new TypeError('Las cuotas de Aeropostale requieren --store=aero.');
+    if (store !== 'simon-aeropostale') {
+      throw new TypeError('Las cuotas de Aeropostale requieren --store=simon-aeropostale.');
+    }
     resolveAeroQuotas(options.aeroQuotas);
   }
   if (options.fossilQuotas !== undefined) {
-    if (store !== 'fossil') throw new TypeError('Las cuotas de Fossil requieren --store=fossil.');
+    if (store !== 'simon-fossil') throw new TypeError('Las cuotas de Fossil requieren --store=simon-fossil.');
     resolveFossilQuotas(options.fossilQuotas);
+  }
+  if (options.mkQuotas !== undefined) {
+    if (store !== 'simon-michael-kors') {
+      throw new TypeError('Las cuotas de Michael Kors requieren --store=simon-michael-kors.');
+    }
+    resolveMichaelKorsQuotas(options.mkQuotas);
   }
   const runs = {};
   const runStore = async (name, runner) => {
@@ -485,9 +529,10 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   };
   if (store === 'all' || store === 'adidas') runs.adidas = await runStore('adidas', runAdidasHunter);
   if (store === 'all' || store === 'nike') runs.nike = await runStore('nike', (opts, deps) => runApiHunter('nike', opts, deps));
-  if (store === 'simon') runs.simon = await runStore('simon', (opts, deps) => runApiHunter('simon', opts, deps));
-  if (store === 'aero') runs.aero = await runStore('aero', (opts, deps) => runApiHunter('aero', opts, deps));
-  if (store === 'fossil') runs.fossil = await runStore('fossil', (opts, deps) => runApiHunter('fossil', opts, deps));
+  if (store === 'simon-coach') runs['simon-coach'] = await runStore('simon-coach', (opts, deps) => runApiHunter('simon-coach', opts, deps));
+  if (store === 'simon-aeropostale') runs['simon-aeropostale'] = await runStore('simon-aeropostale', (opts, deps) => runApiHunter('simon-aeropostale', opts, deps));
+  if (store === 'simon-fossil') runs['simon-fossil'] = await runStore('simon-fossil', (opts, deps) => runApiHunter('simon-fossil', opts, deps));
+  if (store === 'simon-michael-kors') runs['simon-michael-kors'] = await runStore('simon-michael-kors', (opts, deps) => runApiHunter('simon-michael-kors', opts, deps));
   if (store !== 'all') return runs[store];
   return {
     timestamp: runs.adidas.timestamp,
@@ -505,19 +550,30 @@ function parseArguments(args) {
   for (const arg of args) {
     const [key, value, ...extra] = arg.split('=');
     if (extra.length || !value) throw new TypeError(`Opción inválida: ${arg}`);
-    if (key === '--store' && ['all', 'adidas', 'nike', 'simon', 'aero', 'fossil'].includes(value)) options.store = value;
-    else if (key === '--simon-cuotas' && options.simonQuotas === undefined) {
-      options.simonQuotas = parseSimonQuotas(value);
+    if (key === '--store') {
+      const normalized = normalizeStore(value);
+      if (!STORE_KEYS.includes(normalized)) throw new TypeError(invalidStoreMessage());
+      options.store = normalized;
+    } else if (key === '--coach-cuotas' && options.coachQuotas === undefined) {
+      options.coachQuotas = parseCoachQuotas(value);
+    } else if (key === '--simon-cuotas' && options.coachQuotas === undefined) {
+      options.coachQuotas = parseCoachQuotas(value);
     } else if (key === '--aero-cuotas' && options.aeroQuotas === undefined) {
       options.aeroQuotas = parseAeroQuotas(value);
     } else if (key === '--fossil-cuotas' && options.fossilQuotas === undefined) {
       options.fossilQuotas = parseFossilQuotas(value);
+    } else if (key === '--mk-cuotas' && options.mkQuotas === undefined) {
+      options.mkQuotas = parseMichaelKorsQuotas(value);
     } else if (key === '--aero-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.aeroMaxPages = Number(value);
     } else if (key === '--fossil-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.fossilMaxPages = Number(value);
+    } else if (key === '--mk-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.mkMaxPages = Number(value);
+    } else if (key === '--coach-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.coachMaxPages = Number(value);
     } else if (key === '--simon-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
-      options.simonMaxPages = Number(value);
+      options.coachMaxPages = Number(value);
     } else if (key === '--nike-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.nikeMaxPages = Number(value);
     } else if (key === '--nike-size-checks' && /^\d+$/.test(value) && Number(value) <= 1000) {

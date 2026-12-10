@@ -12,9 +12,11 @@
     "cdp:start": "node scripts/start-chrome-cdp.js",
     "hunt:adidas": "node hunters/adidas.js",
     "hunt:nike": "node hunters/nike.js",
-    "hunt:simon": "node hunters/simon.js",
+    "hunt:simon": "node hunters/simon-coach.js",
+    "hunt:coach": "node hunters/simon-coach.js",
     "hunt:aero": "node hunters/simon-aeropostale.js",
     "hunt:fossil": "node hunters/simon-fossil.js",
+    "hunt:mk": "node hunters/simon-michael-kors.js",
     "session:refresh": "node scripts/refresh-session.js",
     "sizes:update": "node scripts/update-promo-sizes.js"
   },
