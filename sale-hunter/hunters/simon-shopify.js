@@ -90,6 +90,34 @@ export const SIMON_BRANDS = Object.freeze({
       return Object.hasOwn(groups, parts[1]) ? groups[parts[1]] : 'accesorios';
     },
   }),
+  guess: Object.freeze({
+    key: 'guess',
+    logLabel: 'Simon-Guess',
+    provider: 'Simon-Guess',
+    brand: 'Simon-Guess',
+    productBrand: 'Guess',
+    // La coleccion y el tag de Shopify conservan el nombre comercial "Guess Factory".
+    collection: '/collections/store-guess-factory/products.json',
+    titlePattern: /^guess\b/i,
+    // Los titulos de Guess no llevan la marca; el tag es la unica garantia.
+    brandTag: 'brand_guess factory',
+    pageSize: 250,
+    // Catalogo grande (mas de 20 paginas) y con muy poco inventario disponible.
+    defaultQuotas: Object.freeze({ ropa: 25, accesorios: 5, calzado: 1 }),
+    extraSizeOptions: Object.freeze([
+      "men's pants size", 'girls size', 'boys size', 'baby & toddler size',
+    ]),
+    skipUnverifiableColors: true,
+    // Tres grupos: la ropa domina; bolsos, joyeria y relojes caen en accesorios
+    // porque hoy su precio comparativo no ofrece descuento real.
+    groupFor(category) {
+      const parts = typeof category === 'string' ? category.trim().toLowerCase().split('/') : [];
+      const groups = { clothing: 'ropa', shoes: 'calzado' };
+      if (Object.hasOwn(groups, parts[1])) return groups[parts[1]];
+      if (/clothing/.test(parts[1] ?? '')) return 'ropa';
+      return 'accesorios';
+    },
+  }),
 });
 
 const MAX_PRICE_WARNINGS = 20;
@@ -222,6 +250,17 @@ function checkedImage(value) {
   return url.href;
 }
 
+// Algunas variantes no traen imagen propia; se usa la del producto (preferimos la asociada a la variante).
+function dealImage(product, representative) {
+  const direct = representative.variant.featured_image?.src;
+  if (direct) return checkedImage(direct);
+  const images = Array.isArray(product.images) ? product.images : [];
+  const variantId = Number(representative.variantId);
+  const matching = images.find((image) =>
+    Array.isArray(image?.variant_ids) && image.variant_ids.includes(variantId));
+  return checkedImage((matching ?? images[0])?.src);
+}
+
 function genericSizeValues(values) {
   return values.every((value) =>
     typeof value === 'string' && value.trim() !== '' && value.trim().length <= 30);
@@ -347,7 +386,7 @@ export function normalizeProduct(product, brand, minDiscount, warnings, priceWar
       id: dealId, productId: id, brand: brand.brand, productBrand: brand.productBrand,
       color: group.color, title: `${product.title.trim()}${group.color ? ` — ${group.color}` : ''}`,
       category: product.product_type || '', url: url.href,
-      image: checkedImage(representative.variant.featured_image?.src),
+      image: dealImage(product, representative),
       originalPriceUsd: original / 100, salePriceUsd: minimum / 100,
       discountPercentage: discount, membersOnly: false,
       sizes: sizeVariants.map((item) => item.size), sizeVariants,

@@ -11,7 +11,7 @@ Los costos y límites dependen de los planes vigentes de Cloudflare y de cada pr
 ## 🏗️ Arquitectura
 
 ```text
-Adidas US, Nike US y Simon US (Coach Outlet, Aeropostale, Fossil y Michael Kors)
+Adidas US, Nike US y Simon US (Coach Outlet, Aeropostale, Fossil, Michael Kors y Guess)
    │ catálogo y disponibilidad
    ▼
 Sale Hunter ──────► promos.json local ──────► Job de imágenes
@@ -28,7 +28,7 @@ Cloudflare D1 ──────────┘                               pe
 ```
 
 Adidas y Nike se ejecutan por defecto; las marcas de Simon (Coach Outlet, Aeropostale,
-Fossil y Michael Kors) se ejecutan explícitamente.
+Fossil, Michael Kors y Guess) se ejecutan explícitamente.
 Otros proveedores no deben asumirse implementados. El hunter, el job de imágenes y el refresco del catálogo son procesos locales
 separados. No hay un encadenamiento ni un horario automático configurado en el repositorio:
 se ejecutan manualmente o mediante un programador externo. El Worker recibe mensajes por
@@ -39,7 +39,7 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) consulta la configuración
    operativa en D1 y ejecuta Adidas y Nike por separado. Adidas usa sesión local y Playwright;
    Nike consulta sus API públicas. Simon consulta el catálogo público de Shopify para
-   Coach Outlet, Aeropostale, Fossil y Michael Kors cuando se seleccionan explícitamente.
+   Coach Outlet, Aeropostale, Fossil, Michael Kors y Guess cuando se seleccionan explícitamente.
    Filtran y ordenan ofertas, eliminan IDs repetidos y verifican las tallas disponibles cuando es posible.
    No descargan imágenes.
 2. **Archivo local.** El orquestador escribe hasta 30 promociones de Adidas o Nike, o hasta
@@ -66,7 +66,7 @@ El manifiesto se escribe antes de sincronizar y conciliar D1; archivo y base de 
 comparten una transacción. Los errores se registran y la corrida puede quedar incompleta;
 consulta el estado y los reportes antes de continuar. La ejecución independiente
 `hunt:adidas`, `hunt:nike`, `hunt:coach` (o `hunt:simon`), `hunt:aero`, `hunt:fossil`
-y `hunt:mk` no sincronizan ni concilian las
+y `hunt:mk` y `hunt:guess` no sincronizan ni concilian las
 promociones; ver [Sale Hunter de Adidas](#sale-hunter-de-adidas),
 [Nike](#sale-hunter-de-nike) y [Simon](#sale-hunter-de-simon).
 
@@ -137,6 +137,7 @@ facilita-cr/
 │   ├── hunters/simon-aeropostale.js # Aeropostale por color y precio
 │   ├── hunters/simon-fossil.js   # Fossil por color y precio
 │   ├── hunters/simon-michael-kors.js # Michael Kors por color y precio
+│   ├── hunters/simon-guess.js    # Guess por color y precio
 │   ├── scripts/refresh-session.js # Actualiza buildId/cabeceras con navegador visible
 │   ├── image-downloader.js       # Descarga y conversión individual/en lote
 │   ├── index.js                  # Orquestación y sincronización D1
@@ -543,8 +544,9 @@ manifiestos de Adidas.
 
 ### Sale Hunter de Simon
 
-Simon (shop.simon.com) soporta cuatro marcas: Coach Outlet, Aeropostale, Fossil y
-Michael Kors. Cada una escribe su propio manifiesto y usa un `provider` distinto en D1,
+Simon (shop.simon.com) soporta cinco marcas: Coach Outlet, Aeropostale, Fossil,
+Michael Kors y Guess (la colección de Shopify se llama `store-guess-factory`).
+Cada una escribe su propio manifiesto y usa un `provider` distinto en D1,
 por lo que pueden correr el mismo día sin sobrescribirse. Desde `sale-hunter`:
 
 El valor de `--store` usa el nombre del proveedor. Los nombres cortos siguen aceptándose:
@@ -555,9 +557,11 @@ El valor de `--store` usa el nombre del proveedor. Los nombres cortos siguen ace
 | `simon-aeropostale` | `aero` | `Simon-Aeropostale` |
 | `simon-fossil` | `fossil` | `Simon-Fossil` |
 | `simon-michael-kors` | `mk` | `Simon-Michael-Kors` |
+| `simon-guess` | `guess`, `gf` | `Simon-Guess` |
 
 Las banderas de cuotas y páginas conservan el nombre corto de cada marca
-(`--coach-cuotas`, `--aero-cuotas`, `--fossil-cuotas`, `--mk-cuotas` y sus `-pages`).
+(`--coach-cuotas`, `--aero-cuotas`, `--fossil-cuotas`, `--mk-cuotas`, `--guess-cuotas`
+y sus `-pages`).
 
 ```powershell
 # Solo manifiesto local; no sincroniza ni concilia promociones en D1.
@@ -617,11 +621,27 @@ npm run hunt:mk -- "--mk-cuotas=bolsos:20"
 npm start -- --store=simon-michael-kors "--mk-cuotas=bolsos:20,calzado:10"
 ```
 
+Guess usa tres grupos y un umbral propio de 5 % (el resto de marcas sigue en 10 %),
+porque su inventario disponible es muy limitado:
+
+```powershell
+# Solo manifiesto local; no sincroniza ni concilia promociones en D1.
+npm run hunt:guess
+# Corrida completa con sincronización y conciliación D1 (provider Simon-Guess).
+npm start -- --store=simon-guess
+# Limitar páginas o volver al umbral de 10 %.
+npm start -- --store=simon-guess --guess-pages=10 --min-discount=10
+# Cuotas propias de Guess.
+npm run hunt:guess -- "--guess-cuotas=ropa:15"
+npm start -- --store=simon-guess "--guess-cuotas=ropa:15,accesorios:3"
+```
+
 `npm start` sin opciones sigue ejecutando Adidas y Nike; las marcas de Simon se
 ejecutan solo de forma explícita. El catálogo
 público Shopify se consulta sin clave ni sesión; se verifica la moneda USD en
 `meta.json`. Coach Outlet consulta hasta 20 páginas de 48 productos; Aeropostale,
-Fossil y Michael Kors usan páginas de 250 porque sus catálogos son más pequeños. Si se
+Fossil y Michael Kors usan páginas de 250; Guess también usa 250, pero su catálogo
+ocupa unas 20 páginas (4 888 productos), así que el valor por defecto es 25. Si se
 alcanza el límite con una página llena, la corrida queda incompleta. Los productos
 repetidos se deduplican, pero un catálogo que cambia durante la paginación puede
 omitir productos. Ante un bloqueo, desafío, moneda distinta o datos ambiguos se
@@ -648,13 +668,18 @@ solo de ropa. Las de **Fossil** son `relojes:30`, `joyeria:20`, `bolsos:13` y
 `accesorios:10` (máximo 73): su catálogo es de relojes, joyería, bolsos y accesorios,
 sin ropa, calzado ni hogar. Las de **Michael Kors** son `bolsos:30`, `calzado:15`,
 `ropa:10`, `relojes:8`, `accesorios:6` y `joyeria:4` (máximo 73): su grueso son bolsos
-y calzado, con moda, relojes y joyería. Se prioriza
+y calzado, con moda, relojes y joyería. Las de **Guess** son `ropa:25`,
+`accesorios:5` y `calzado:1` (máximo 31): su catálogo es enorme pero casi todo está
+agotado, y el umbral propio de 5 % recupera las ofertas que el 10 % descarta. Se prioriza
 el descuento dentro de cada grupo; cada color cuenta por separado. Si falta oferta
 en un grupo, no se completa con otros. En Coach Outlet, Aeropostale y Michael Kors,
 `home/*` se clasifica como hogar/viaje (Michael Kors lo suma a accesorios) y las rutas
 que contienen un segmento de relojes (`watch`, como
 `women/accessories/womens-watches/watch-bands`) se clasifican como joyería, salvo en
-Fossil y Michael Kors, donde van a `relojes`. El manifiesto conserva la categoría original, añade
+Fossil y Michael Kors, donde van a `relojes`. Guess usa solo tres grupos:
+`ropa` (`clothing`, `boys-clothing`, `girls-clothing`, `baby-toddler-clothing`),
+`calzado` (`shoes`) y `accesorios` (todo lo demás: bolsos, joyería, relojes, billeteras,
+gafas, gorros, cinturones, fragancias y hogar). El manifiesto conserva la categoría original, añade
 `categoryGroup` y muestra en `categorySummary` la cuota, disponibles, seleccionadas
 y faltantes por grupo. Las cifras se refieren a lo escaneado, y `scanComplete`
 indica si el escaneo terminó sin errores. Las cuotas aceptan enteros no negativos,
@@ -685,14 +710,25 @@ Sus grupos son `bolsos` (`handbags`), `calzado` (`shoes`), `ropa` (`clothing`),
 `relojes` (cualquier segmento `watch`), `joyeria` (cualquier segmento `jewel`) y
 `accesorios` (billeteras, tarjeteros, gafas, cinturones y viaje).
 
+Guess se identifica solo por el tag `brand_Guess Factory`: apenas 30 de sus
+4 888 títulos empiezan con la marca. Reconoce `Women's Clothing Size`,
+`Men's Clothing Size`, `Shoe Size`, `Men's Pants Size`, `Waist Size`, `Girls Size`,
+`Boys Size` y `Baby & Toddler Size`; las tallas infantiles quedan fuera porque hoy
+esos productos no tienen inventario. Su umbral mínimo es 5 % y, como en Michael Kors,
+los colores con precio comparativo igual al de venta se omiten y se registran en
+`scanStatus.priceWarnings`.
+
 Los comandos escriben las promociones seleccionadas en
 `<raíz>\simon-coach\YYYY-MM-DD\promos.json` (Coach Outlet),
 `<raíz>\simon-aeropostale\YYYY-MM-DD\promos.json` (Aeropostale),
-`<raíz>\simon-fossil\YYYY-MM-DD\promos.json` (Fossil) y
-`<raíz>\simon-michael-kors\YYYY-MM-DD\promos.json` (Michael Kors); una corrida posterior
+`<raíz>\simon-fossil\YYYY-MM-DD\promos.json` (Fossil),
+`<raíz>\simon-michael-kors\YYYY-MM-DD\promos.json` (Michael Kors) y
+`<raíz>\simon-guess\YYYY-MM-DD\promos.json` (Guess); una corrida posterior
 del mismo día puede reemplazar ese archivo. En D1, Coach Outlet usa el proveedor
-`Simon-Coach`, Aeropostale `Simon-Aeropostale`, Fossil `Simon-Fossil` y Michael Kors
-`Simon-Michael-Kors`. La carpeta `<raíz>\simon\` y el proveedor `Simon` son históricos:
+`Simon-Coach`, Aeropostale `Simon-Aeropostale`, Fossil `Simon-Fossil`, Michael Kors
+`Simon-Michael-Kors` y Guess `Simon-Guess`. La migración
+`20261211_renombrar_proveedor_guess.sql` renombró los datos anteriores de Guess,
+que se llamaban `Simon-Guess-Factory`. La carpeta `<raíz>\simon\` y el proveedor `Simon` son históricos:
 la migración `20261210_renombrar_proveedor_simon_coach.sql` renombró los datos
 anteriores de Coach a `simon-coach`. Configura `SIMON_EXPORT_DIR` o
 `FACILITA_EXPORT_DIR` para
@@ -783,7 +819,7 @@ npm run daily -- --only=simon-aeropostale
 npm run daily -- --only=simon-aeropostale --skip-artwork   # solo descarga
 npm run daily -- --only=simon-aeropostale --only-artwork   # solo plantilla
 # Varias carpetas a la vez:
-npm run daily -- --only=simon-aeropostale,simon-fossil,simon-michael-kors
+npm run daily -- --only=simon-aeropostale,simon-fossil,simon-michael-kors,simon-guess
 ```
 
 `--only` filtra por nombre de carpeta y falla indicando las carpetas disponibles si

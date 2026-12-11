@@ -17,6 +17,7 @@
     "hunt:aero": "node hunters/simon-aeropostale.js",
     "hunt:fossil": "node hunters/simon-fossil.js",
     "hunt:mk": "node hunters/simon-michael-kors.js",
+    "hunt:guess": "node hunters/simon-guess.js",
     "session:refresh": "node scripts/refresh-session.js",
     "sizes:update": "node scripts/update-promo-sizes.js"
   },

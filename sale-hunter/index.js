@@ -15,6 +15,9 @@ import {
 import {
   exportMichaelKorsDailyPromos, huntMichaelKorsDeals, parseMichaelKorsQuotas, resolveMichaelKorsQuotas,
 } from './hunters/simon-michael-kors.js';
+import {
+  exportGuessDailyPromos, huntGuessDeals, parseGuessQuotas, resolveGuessQuotas,
+} from './hunters/simon-guess.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -375,6 +378,18 @@ const API_STORES = Object.freeze({
     }),
     extraManifestOptions: (options) => ({ quotas: options.mkQuotas }),
   },
+  'simon-guess': {
+    provider: 'Simon-Guess',
+    hunt: huntGuessDeals,
+    huntDependency: 'huntGuessDeals',
+    export: exportGuessDailyPromos,
+    exportDependency: 'exportGuessManifest',
+    buildOptions: (options) => ({
+      // Guess tiene inventario de sala muy limitado: 5% recupera ofertas que el 10% descarta.
+      minDiscount: options.minDiscount ?? 5, maxPages: options.guessMaxPages ?? 25,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.guessQuotas }),
+  },
 });
 
 async function runApiHunter(store, options = {}, dependencies = {}) {
@@ -459,7 +474,7 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
 
 const STORE_KEYS = Object.freeze([
   'all', 'adidas', 'nike',
-  'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors',
+  'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors', 'simon-guess',
 ]);
 // Nombres cortos anteriores a la normalizacion; siguen aceptandose.
 const STORE_ALIASES = Object.freeze({
@@ -468,12 +483,16 @@ const STORE_ALIASES = Object.freeze({
   aero: 'simon-aeropostale',
   fossil: 'simon-fossil',
   mk: 'simon-michael-kors',
+  guess: 'simon-guess',
+  gf: 'simon-guess',
+  // Nombre anterior de Guess, cuando se llamaba Simon-Guess-Factory.
+  'simon-guess-factory': 'simon-guess',
 });
-const STORE_ALIAS_HINT = 'coach/simon, aero, fossil y mk siguen aceptandose como alias';
+const STORE_ALIAS_HINT = 'coach/simon, aero, fossil, mk y guess/gf siguen aceptandose como alias';
 
 function invalidStoreMessage() {
-  return 'Tienda inválida: use all, adidas, nike, simon-coach, simon-aeropostale, simon-fossil o '
-    + `simon-michael-kors (${STORE_ALIAS_HINT}).`;
+  return 'Tienda inválida: use all, adidas, nike, simon-coach, simon-aeropostale, simon-fossil, '
+    + `simon-michael-kors o simon-guess (${STORE_ALIAS_HINT}).`;
 }
 
 function normalizeStore(value) {
@@ -504,6 +523,12 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
     }
     resolveMichaelKorsQuotas(options.mkQuotas);
   }
+  if (options.guessQuotas !== undefined) {
+    if (store !== 'simon-guess') {
+      throw new TypeError('Las cuotas de Guess requieren --store=simon-guess.');
+    }
+    resolveGuessQuotas(options.guessQuotas);
+  }
   const runs = {};
   const runStore = async (name, runner) => {
     try {
@@ -533,6 +558,7 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   if (store === 'simon-aeropostale') runs['simon-aeropostale'] = await runStore('simon-aeropostale', (opts, deps) => runApiHunter('simon-aeropostale', opts, deps));
   if (store === 'simon-fossil') runs['simon-fossil'] = await runStore('simon-fossil', (opts, deps) => runApiHunter('simon-fossil', opts, deps));
   if (store === 'simon-michael-kors') runs['simon-michael-kors'] = await runStore('simon-michael-kors', (opts, deps) => runApiHunter('simon-michael-kors', opts, deps));
+  if (store === 'simon-guess') runs['simon-guess'] = await runStore('simon-guess', (opts, deps) => runApiHunter('simon-guess', opts, deps));
   if (store !== 'all') return runs[store];
   return {
     timestamp: runs.adidas.timestamp,
@@ -564,8 +590,12 @@ function parseArguments(args) {
       options.fossilQuotas = parseFossilQuotas(value);
     } else if (key === '--mk-cuotas' && options.mkQuotas === undefined) {
       options.mkQuotas = parseMichaelKorsQuotas(value);
+    } else if (key === '--guess-cuotas' && options.guessQuotas === undefined) {
+      options.guessQuotas = parseGuessQuotas(value);
     } else if (key === '--aero-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.aeroMaxPages = Number(value);
+    } else if (key === '--guess-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.guessMaxPages = Number(value);
     } else if (key === '--fossil-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.fossilMaxPages = Number(value);
     } else if (key === '--mk-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
