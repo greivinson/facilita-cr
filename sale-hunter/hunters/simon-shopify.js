@@ -118,6 +118,28 @@ export const SIMON_BRANDS = Object.freeze({
       return 'accesorios';
     },
   }),
+  puma: Object.freeze({
+    key: 'puma',
+    logLabel: 'Simon-Puma',
+    provider: 'Simon-Puma',
+    brand: 'Simon-Puma',
+    productBrand: 'Puma',
+    collection: '/collections/store-puma/products.json',
+    titlePattern: /^puma\b/i,
+    brandTag: 'brand_puma',
+    pageSize: 250,
+    defaultQuotas: Object.freeze({ calzado: 30, ropa: 20, accesorios: 10 }),
+    extraSizeOptions: Object.freeze(['kids shoe size', 'boys size', 'girls size', 'baby & toddler size']),
+    skipUnverifiableColors: true,
+    groupFor(category) {
+      const parts = typeof category === 'string' ? category.trim().toLowerCase().split('/') : [];
+      if (['men', 'women', 'kids'].includes(parts[0])) {
+        if (/^(?:shoes|boys-shoes|girls-shoes)$/.test(parts[1] ?? '')) return 'calzado';
+        if (/^(?:clothing|boys-clothing|girls-clothing|baby-toddler-clothing)$/.test(parts[1] ?? '')) return 'ropa';
+      }
+      return 'accesorios';
+    },
+  }),
 });
 
 const MAX_PRICE_WARNINGS = 20;
@@ -193,12 +215,17 @@ export function selectPromos(deals, quotas, scanMeta, brandKey) {
   const sorted = [...deals].sort((a, b) =>
     b.discountPercentage - a.discountPercentage || a.salePriceUsd - b.salePriceUsd);
   const selected = [];
+  const fallbackCategories = {};
   for (const deal of sorted) {
     if (typeof deal.id !== 'string' || !deal.id || ids.has(deal.id)) {
       throw new Error(`Oferta inválida o duplicada: ${String(deal.id)}.`);
     }
     ids.add(deal.id);
     const group = categoryGroup(deal.category, brandKey);
+    if (brandKey === 'puma' && group === 'accesorios') {
+      const category = typeof deal.category === 'string' && deal.category.trim() ? deal.category.trim() : '(sin categoría)';
+      fallbackCategories[category] = (fallbackCategories[category] ?? 0) + 1;
+    }
     const stats = groups[group];
     stats.available++;
     if (stats.selected < stats.quota) {
@@ -213,6 +240,7 @@ export function selectPromos(deals, quotas, scanMeta, brandKey) {
       scope: 'ofertas_escaneadas',
       scanComplete: !scanMeta.blocked && !scanMeta.error && !scanMeta.failures?.length,
       groups,
+      ...(brandKey === 'puma' ? { accessoryCategories: fallbackCategories } : {}),
     },
   };
 }
@@ -251,14 +279,14 @@ function checkedImage(value) {
 }
 
 // Algunas variantes no traen imagen propia; se usa la del producto (preferimos la asociada a la variante).
-function dealImage(product, representative) {
+function dealImage(product, representative, requireAssociatedImage = false) {
   const direct = representative.variant.featured_image?.src;
   if (direct) return checkedImage(direct);
   const images = Array.isArray(product.images) ? product.images : [];
   const variantId = Number(representative.variantId);
   const matching = images.find((image) =>
     Array.isArray(image?.variant_ids) && image.variant_ids.includes(variantId));
-  return checkedImage((matching ?? images[0])?.src);
+  return checkedImage((matching ?? (requireAssociatedImage ? null : images[0]))?.src);
 }
 
 function genericSizeValues(values) {
@@ -277,7 +305,10 @@ function matchesBrand(product, brand) {
 
 function sizeOption(product, id, warnings, brand) {
   const category = product.product_type || '';
-  if (!/(?:^|\/)(?:clothing|shoes)(?:\/|$)/i.test(category)) return null;
+  const sizeCategory = brand.key === 'puma'
+    ? /(?:^|\/)(?:clothing|shoes|boys-clothing|girls-clothing|baby-toddler-clothing|boys-shoes|girls-shoes)(?:\/|$)/i
+    : /(?:^|\/)(?:clothing|shoes)(?:\/|$)/i;
+  if (!sizeCategory.test(category)) return null;
   const extraNames = brand.extraSizeOptions ?? [];
   const candidates = product.options.filter((option) =>
     [...STANDARD_SIZE_NAMES, ...STRICT_SIZE_NAMES, ...extraNames]
@@ -304,10 +335,11 @@ function sizeOption(product, id, warnings, brand) {
   return option.position;
 }
 
-export function normalizeProduct(product, brand, minDiscount, warnings, priceWarnings = []) {
+export function normalizeProduct(product, brand, minDiscount, warnings, priceWarnings = [], imageWarnings = []) {
   const id = productId(product.id);
+  const validHandle = brand.key === 'puma' ? /^[a-z0-9_-]+$/ : /^[a-z0-9-]+$/;
   if (!matchesBrand(product, brand) ||
-      typeof product.handle !== 'string' || !/^[a-z0-9-]+$/.test(product.handle) ||
+      typeof product.handle !== 'string' || !validHandle.test(product.handle) ||
       !Array.isArray(product.options) || !Array.isArray(product.variants) ||
       product.variants.length === 0 || product.variants.length >= 250) {
     throw new Error(`Producto Simon ${id} inválido o con variantes posiblemente truncadas.`);
@@ -358,6 +390,13 @@ export function normalizeProduct(product, brand, minDiscount, warnings, priceWar
     const discount = Math.round(((original - minimum) * 10000) / original) / 100;
     if (discount < minDiscount) continue;
     const representative = selected[0];
+    const image = dealImage(product, representative, brand.key === 'puma' && groups.size > 1);
+    if (brand.key === 'puma' && !image) {
+      if (imageWarnings.length < MAX_PRICE_WARNINGS) {
+        imageWarnings.push({ productId: id, color: group.color, message: 'Imagen del color no verificable; oferta omitida.' });
+      }
+      continue;
+    }
     const colorHash = createHash('sha256').update(colorKey).digest('hex').slice(0, 20);
     const dealId = `${id}-${colorHash}`;
     if (dealIds.has(dealId)) throw new Error(`Identidad de color duplicada para ${id}.`);
@@ -365,7 +404,10 @@ export function normalizeProduct(product, brand, minDiscount, warnings, priceWar
     const url = new URL(`/products/${product.handle}`, ORIGIN);
     url.searchParams.set('variant', representative.variantId);
     const sizeVariants = [];
-    if (sizePosition) {
+    const widthPosition = brand.key === 'puma' ? optionIndex(product.options, ['width']) : null;
+    const ambiguousWidths = widthPosition && new Set(selected.map((item) => item.variant[`option${widthPosition}`])).size > 1;
+    if (ambiguousWidths) warnings.push({ productId: id, message: 'Anchos múltiples al mismo precio; tallas desconocidas.' });
+    if (sizePosition && !ambiguousWidths) {
       const seen = new Set();
       for (const item of selected) {
         const size = item.variant[`option${sizePosition}`];
@@ -386,7 +428,7 @@ export function normalizeProduct(product, brand, minDiscount, warnings, priceWar
       id: dealId, productId: id, brand: brand.brand, productBrand: brand.productBrand,
       color: group.color, title: `${product.title.trim()}${group.color ? ` — ${group.color}` : ''}`,
       category: product.product_type || '', url: url.href,
-      image: dealImage(product, representative),
+      image,
       originalPriceUsd: original / 100, salePriceUsd: minimum / 100,
       discountPercentage: discount, membersOnly: false,
       sizes: sizeVariants.map((item) => item.size), sizeVariants,
@@ -409,7 +451,7 @@ export async function huntBrandDeals(brandKey, {
   }
   const meta = {
     blocked: false, pagesScanned: 0, sizesChecked: 0, failures: [],
-    sizeWarnings: [], priceWarnings: [],
+    sizeWarnings: [], priceWarnings: [], ...(brandKey === 'puma' ? { imageWarnings: [] } : {}),
   };
   const products = new Map();
   const request = async (url) => {
@@ -479,7 +521,7 @@ export async function huntBrandDeals(brandKey, {
   const deals = [];
   for (const [id, { product }] of products) {
     try {
-      deals.push(...normalizeProduct(product, brand, minDiscount, meta.sizeWarnings, meta.priceWarnings));
+      deals.push(...normalizeProduct(product, brand, minDiscount, meta.sizeWarnings, meta.priceWarnings, meta.imageWarnings));
     } catch (error) {
       meta.failures.push({ stage: 'product', productId: id, message: error.message, response: null });
     }
@@ -490,6 +532,9 @@ export async function huntBrandDeals(brandKey, {
     console.warn(`⚠️ ${brand.logLabel} ${warning.productId}: ${warning.message}`);
   }
   for (const warning of meta.priceWarnings) {
+    console.warn(`⚠️ ${brand.logLabel} ${warning.productId} (${warning.color}): ${warning.message}`);
+  }
+  for (const warning of meta.imageWarnings ?? []) {
     console.warn(`⚠️ ${brand.logLabel} ${warning.productId} (${warning.color}): ${warning.message}`);
   }
   Object.defineProperty(deals, 'meta', { value: meta });
@@ -512,15 +557,21 @@ export async function exportBrandDailyPromos(brandKey, deals, options = {}) {
   for (const [group, stats] of Object.entries(categorySummary.groups)) {
     console.log(`${brand.logLabel} ${group}: ${stats.selected}/${stats.quota}; disponibles: ${stats.available}; faltantes: ${stats.shortfall}.`);
   }
+  if (brandKey === 'puma') {
+    for (const [category, count] of Object.entries(categorySummary.accessoryCategories)) {
+      console.log(`${brand.logLabel} accesorios (${category}): ${count} ofertas escaneadas.`);
+    }
+  }
   return file;
 }
 
 // Entrada CLI compartida por las marcas de Simon.
-export async function runBrandCli(brandKey, { quotaFlag }) {
+export async function runBrandCli(brandKey, { quotaFlag, pageFlag, defaultMinDiscount, defaultMaxPages }) {
   const brand = getSimonBrand(brandKey);
   return Promise.resolve().then(async () => {
     let quotas;
     let minDiscount;
+    let maxPages;
     for (const arg of process.argv.slice(2)) {
       if (arg.startsWith(`${quotaFlag}=`)) {
         if (quotas) throw new TypeError(`Opción inválida: ${arg}`);
@@ -530,11 +581,18 @@ export async function runBrandCli(brandKey, { quotaFlag }) {
         const value = Number(arg.slice('--min-discount='.length));
         if (!Number.isFinite(value) || value < 0 || value > 100) throw new TypeError(`Opción inválida: ${arg}`);
         minDiscount = value;
+      } else if (pageFlag && arg.startsWith(`${pageFlag}=`) && maxPages === undefined) {
+        const value = arg.slice(pageFlag.length + 1);
+        if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 100) throw new TypeError(`Opción inválida: ${arg}`);
+        maxPages = Number(value);
       } else {
         throw new TypeError(`Opción inválida: ${arg}`);
       }
     }
-    const deals = await huntBrandDeals(brandKey, minDiscount === undefined ? {} : { minDiscount });
+    const deals = await huntBrandDeals(brandKey, {
+      ...(minDiscount !== undefined || defaultMinDiscount !== undefined ? { minDiscount: minDiscount ?? defaultMinDiscount } : {}),
+      ...(maxPages !== undefined || defaultMaxPages !== undefined ? { maxPages: maxPages ?? defaultMaxPages } : {}),
+    });
     const file = await exportBrandDailyPromos(brandKey, deals, { scanRunId: randomUUID(), quotas });
     console.log(`${brand.logLabel}: ${deals.length} ofertas; manifiesto: ${file}`);
     for (const failure of deals.meta.failures) console.error(`❌ ${failure.stage}: ${failure.message}`);

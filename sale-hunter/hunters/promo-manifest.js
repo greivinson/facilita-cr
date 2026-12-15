@@ -53,6 +53,7 @@ export async function exportDailyPromos(deals, {
     failures: scanMeta.failures ?? [],
     ...(isSimonFamily ? { sizeWarnings: scanMeta.sizeWarnings ?? [] } : {}),
     ...(isSimonFamily ? { priceWarnings: scanMeta.priceWarnings ?? [] } : {}),
+    ...(isSimonFamily && scanMeta.imageWarnings ? { imageWarnings: scanMeta.imageWarnings } : {}),
   };
   await mkdir(outputDirectory, { recursive: true });
   await writeFile(outputFile, `${JSON.stringify({

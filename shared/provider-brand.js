@@ -3,7 +3,7 @@
 // 'simon' se conserva para los manifiestos historicos de Coach anteriores a la estandarizacion.
 export const SIMON_FAMILY = Object.freeze([
   'simon', 'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors',
-  'simon-guess',
+  'simon-guess', 'simon-puma',
 ]);
 
 export function isShopifySimonProvider(provider) {

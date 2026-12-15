@@ -544,8 +544,8 @@ manifiestos de Adidas.
 
 ### Sale Hunter de Simon
 
-Simon (shop.simon.com) soporta cinco marcas: Coach Outlet, Aeropostale, Fossil,
-Michael Kors y Guess (la colección de Shopify se llama `store-guess-factory`).
+Simon (shop.simon.com) soporta seis marcas: Coach Outlet, Aeropostale, Fossil,
+Michael Kors, Guess (la colección de Shopify se llama `store-guess-factory`) y Puma.
 Cada una escribe su propio manifiesto y usa un `provider` distinto en D1,
 por lo que pueden correr el mismo día sin sobrescribirse. Desde `sale-hunter`:
 
@@ -558,10 +558,32 @@ El valor de `--store` usa el nombre del proveedor. Los nombres cortos siguen ace
 | `simon-fossil` | `fossil` | `Simon-Fossil` |
 | `simon-michael-kors` | `mk` | `Simon-Michael-Kors` |
 | `simon-guess` | `guess`, `gf` | `Simon-Guess` |
+| `simon-puma` | `puma` | `Simon-Puma` |
 
 Las banderas de cuotas y páginas conservan el nombre corto de cada marca
-(`--coach-cuotas`, `--aero-cuotas`, `--fossil-cuotas`, `--mk-cuotas`, `--guess-cuotas`
+(`--coach-cuotas`, `--aero-cuotas`, `--fossil-cuotas`, `--mk-cuotas`, `--guess-cuotas`, `--puma-cuotas`
 y sus `-pages`).
+
+Puma consulta `store-puma` con descuento mínimo de 5 % y cuotas máximas de 30
+ofertas de calzado, 20 de ropa y 10 de accesorios. Incluye productos infantiles
+en ropa y calzado; las demás categorías se agrupan en accesorios y el manifiesto
+registra su procedencia. No se rellenan cuotas faltantes con otras categorías.
+Se omiten colores con precio comparativo o imagen no verificable y se reportan
+las advertencias; tallas ambiguas no se presentan como verificadas.
+
+```powershell
+# Solo manifiesto local, sin D1 ni descarga de imágenes:
+npm run hunt:puma
+npm run hunt:puma -- --puma-pages=30 "--puma-cuotas=calzado:30,ropa:20,accesorios:10"
+# Flujo completo con un nuevo escaneo, sincronización y conciliación D1:
+npm start -- --store=simon-puma
+# Posteriormente, desde image-job:
+npm run daily -- --only=simon-puma
+```
+
+El límite inicial de 20 páginas se puede modificar con `--puma-pages` en ambos
+comandos; si se alcanza antes del fin del catálogo, el escaneo se marca incompleto.
+Ejecutar el flujo completo vuelve a escanear y puede reemplazar el manifiesto diario.
 
 ```powershell
 # Solo manifiesto local; no sincroniza ni concilia promociones en D1.

@@ -18,6 +18,9 @@ import {
 import {
   exportGuessDailyPromos, huntGuessDeals, parseGuessQuotas, resolveGuessQuotas,
 } from './hunters/simon-guess.js';
+import {
+  exportPumaDailyPromos, huntPumaDeals, parsePumaQuotas, resolvePumaQuotas,
+} from './hunters/simon-puma.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -390,6 +393,17 @@ const API_STORES = Object.freeze({
     }),
     extraManifestOptions: (options) => ({ quotas: options.guessQuotas }),
   },
+  'simon-puma': {
+    provider: 'Simon-Puma',
+    hunt: huntPumaDeals,
+    huntDependency: 'huntPumaDeals',
+    export: exportPumaDailyPromos,
+    exportDependency: 'exportPumaManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 5, maxPages: options.pumaMaxPages ?? 20,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.pumaQuotas }),
+  },
 });
 
 async function runApiHunter(store, options = {}, dependencies = {}) {
@@ -416,6 +430,7 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
       ...(!isNike ? {
         sizeWarnings: meta.sizeWarnings ?? [],
         ...(meta.priceWarnings?.length ? { priceWarnings: meta.priceWarnings } : {}),
+        ...(meta.imageWarnings?.length ? { imageWarnings: meta.imageWarnings } : {}),
       } : {}),
     };
     for (const failure of meta.failures ?? []) {
@@ -474,7 +489,7 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
 
 const STORE_KEYS = Object.freeze([
   'all', 'adidas', 'nike',
-  'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors', 'simon-guess',
+  'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors', 'simon-guess', 'simon-puma',
 ]);
 // Nombres cortos anteriores a la normalizacion; siguen aceptandose.
 const STORE_ALIASES = Object.freeze({
@@ -485,14 +500,15 @@ const STORE_ALIASES = Object.freeze({
   mk: 'simon-michael-kors',
   guess: 'simon-guess',
   gf: 'simon-guess',
+  puma: 'simon-puma',
   // Nombre anterior de Guess, cuando se llamaba Simon-Guess-Factory.
   'simon-guess-factory': 'simon-guess',
 });
-const STORE_ALIAS_HINT = 'coach/simon, aero, fossil, mk y guess/gf siguen aceptandose como alias';
+const STORE_ALIAS_HINT = 'coach/simon, aero, fossil, mk, guess/gf y puma siguen aceptandose como alias';
 
 function invalidStoreMessage() {
   return 'Tienda inválida: use all, adidas, nike, simon-coach, simon-aeropostale, simon-fossil, '
-    + `simon-michael-kors o simon-guess (${STORE_ALIAS_HINT}).`;
+    + `simon-michael-kors, simon-guess o simon-puma (${STORE_ALIAS_HINT}).`;
 }
 
 function normalizeStore(value) {
@@ -529,6 +545,10 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
     }
     resolveGuessQuotas(options.guessQuotas);
   }
+  if (options.pumaQuotas !== undefined) {
+    if (store !== 'simon-puma') throw new TypeError('Las cuotas de Puma requieren --store=simon-puma.');
+    resolvePumaQuotas(options.pumaQuotas);
+  }
   const runs = {};
   const runStore = async (name, runner) => {
     try {
@@ -559,6 +579,7 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   if (store === 'simon-fossil') runs['simon-fossil'] = await runStore('simon-fossil', (opts, deps) => runApiHunter('simon-fossil', opts, deps));
   if (store === 'simon-michael-kors') runs['simon-michael-kors'] = await runStore('simon-michael-kors', (opts, deps) => runApiHunter('simon-michael-kors', opts, deps));
   if (store === 'simon-guess') runs['simon-guess'] = await runStore('simon-guess', (opts, deps) => runApiHunter('simon-guess', opts, deps));
+  if (store === 'simon-puma') runs['simon-puma'] = await runStore('simon-puma', (opts, deps) => runApiHunter('simon-puma', opts, deps));
   if (store !== 'all') return runs[store];
   return {
     timestamp: runs.adidas.timestamp,
@@ -592,6 +613,10 @@ function parseArguments(args) {
       options.mkQuotas = parseMichaelKorsQuotas(value);
     } else if (key === '--guess-cuotas' && options.guessQuotas === undefined) {
       options.guessQuotas = parseGuessQuotas(value);
+    } else if (key === '--puma-cuotas' && options.pumaQuotas === undefined) {
+      options.pumaQuotas = parsePumaQuotas(value);
+    } else if (key === '--puma-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.pumaMaxPages = Number(value);
     } else if (key === '--aero-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.aeroMaxPages = Number(value);
     } else if (key === '--guess-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
