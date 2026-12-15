@@ -1,0 +1,12 @@
+{
+  "name": "facilita-cr-telegram-publisher",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "preview": "node index.js"
+  }
+}

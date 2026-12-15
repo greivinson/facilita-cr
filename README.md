@@ -871,6 +871,87 @@ Recomendación de ejecución: mantenerlo como etapa posterior y desacoplada. AGY
 por separado para reintentar sin volver a escanear Adidas. No lo ejecutes dentro del provider ni
 bloquees el guardado de ofertas por un fallo de imágenes.
 
+### Enviar diseños a Telegram desde el equipo
+
+[`telegram-publisher/`](telegram-publisher) es una etapa local e independiente: no modifica D1,
+no genera imágenes ni cambia el webhook del bot. Solo selecciona los diseños correctos del
+reporte correspondiente al `promos.json` vigente de cada proveedor. Requiere escaneo completo,
+reporte sin errores y PNG que coincidan con el índice de huellas; si falta algo, detiene el lote.
+No envía los PNG antiguos que todavía puedan estar en `promocionales`. Si se modifica un
+manifiesto, vuelve a generar los diseños antes de publicar.
+
+Los diseños siguen marcados como **pendientes de revisión**: revisa la vista previa y los archivos
+antes de autorizar explícitamente el envío. El código de la vista previa vincula la selección,
+los destinos y sus estados; si cambian, debes generar otro. La vista previa no usa la red ni escribe
+el registro de envíos. No existe una aprobación editorial persistente por imagen.
+
+1. Desde `telegram-publisher`, si aún no existe `.env`, copia `.env.example` a `.env` y completa
+   `TELEGRAM_PUBLISHER_BOT_TOKEN` con el token del bot existente y
+   `TELEGRAM_PUBLISHER_CHAT_ID` con uno o varios IDs numéricos de **chats privados**,
+   separados por comas y sin repetir, por ejemplo `123456789,987654321`. Cada destinatario
+   debe iniciar una conversación con el bot. La clave de Wrangler
+   desplegada no se copia automáticamente al equipo. Protege el `.env` y no lo compartas;
+   tener el token local comprometería también el bot de consultas si se filtra. Se puede usar
+   un bot distinto configurando su token.
+2. El destinatario debe haber iniciado una conversación con ese bot. Telegram usa `chat_id`,
+   **no número de teléfono**; en un chat privado el ID corresponde al ID del usuario.
+   Puedes consultar tu ID en Telegram con `@userinfobot`, teniendo presente que es un bot de
+   terceros al que compartes tu ID, o usar el ID que ya conoces y autorizaste en el Worker.
+   No se usa `getUpdates` ni se modifica el webhook. Los grupos y canales quedan fuera de
+   este servicio.
+3. Configura los nombres de carpetas en `TELEGRAM_PUBLISHER_PROVIDERS` o sobrescríbelos con
+   `--only`. Se exige una lista explícita; nunca se eligen todas las carpetas automáticamente.
+   Por defecto se usa la fecha de Costa Rica y la misma raíz que `image-job`. `--date` acepta
+   `YYYY-MM-DD`; `--root` o `FACILITA_EXPORT_DIR` permiten cambiar la raíz.
+
+```powershell
+cd telegram-publisher
+# Solo la primera vez, si todavía no existe .env:
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Edita .env localmente antes de ejecutar; no pegues sus valores en mensajes o comandos.
+node --env-file=.env index.js --only=simon-coach,simon-guess
+node --env-file=.env index.js --date=2026-12-11 --only=simon-guess
+# Tras revisar el resultado y los PNG, copia el código completo mostrado:
+node --env-file=.env index.js --date=2026-12-11 --only=simon-guess --send=CODIGO_COMPLETO
+```
+
+La vista previa identifica los destinos como «Chat 1», «Chat 2», siguiendo el orden configurado,
+sin mostrar sus IDs. El código autoriza el lote para todos los chats configurados; cambiar el
+orden, un destinatario o su estado exige una vista previa nueva.
+
+Sin credenciales también se puede ejecutar una vista previa, pero no verifica envíos anteriores
+ni emite código de envío. El estado se guarda en `.facilita-telegram-publisher.json` bajo la
+raíz local, sin token ni ID de chat en texto claro. La deduplicación es por bot, chat y
+fingerprint del diseño, incluso entre días: un diseño ya confirmado no se vuelve a enviar al
+mismo destino. Para un reenvío deliberado usa `--resend` tanto en la vista previa como en el
+comando de envío. Cambiar bot, chat, selección o estado exige una nueva vista previa.
+
+El servicio registra cada resultado. Si falla un chat, detiene ese chat y continúa con los demás;
+al finalizar muestra el resultado por destino y devuelve error si alguno quedó bloqueado.
+Los fallos globales de archivos, estado o bloqueo detienen toda la ejecución. El servicio
+respeta `retry_after` de respuestas 429 y limita los reintentos. Un fallo de red, respuesta
+ambigua o interrupción puede dejar un
+envío **incierto**: Telegram pudo recibirlo aunque no se guardara la confirmación. Consulta el
+chat antes de actuar; la vista previa muestra la clave del envío incierto. Después, resuélvelo
+con uno de estos comandos y genera una nueva vista previa. Para encontrar también envíos
+inciertos de manifiestos anteriores, consulta `--list-uncertain`. Mientras un chat tenga un
+envío incierto no se le envían más imágenes, pero sí se puede continuar con los demás:
+
+```powershell
+node --env-file=.env index.js --list-uncertain
+node --env-file=.env index.js --resolve=CLAVE_COMPLETA --resolution=sent
+node --env-file=.env index.js --resolve=CLAVE_COMPLETA --resolution=not-sent
+```
+
+`sent` confirma manualmente que llegó; `not-sent` permite reintentar, o conserva el éxito previo
+si era un reenvío. Nunca hay garantía de entrega exactamente una vez ante una interrupción.
+No ejecutes dos publicadores sobre la misma raíz. Si un cierre inesperado deja
+`.facilita-telegram-publisher.lock`, primero verifica que no haya ningún publicador activo;
+solo entonces elimina ese archivo específico y revisa los envíos inciertos. El estado y bloqueo
+son locales a la raíz compartida: no eliminarlos, copiarlos o sincronizarlos sin considerar
+duplicados y ejecuciones simultáneas. OneDrive no proporciona un bloqueo distribuido entre
+equipos. El envío es manual y no se inicia automáticamente después de `image-job`.
+
 ---
 
 ## 🔧 Variables de Entorno / Secretos

@@ -7,6 +7,8 @@ dist/
 Templates/branding.json
 .facilita-originals.json
 .facilita-artworks.json
+.facilita-telegram-publisher.json
+.facilita-telegram-publisher.lock
 
 # Secretos y variables de entorno locales
 .dev.vars
