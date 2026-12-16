@@ -27,8 +27,8 @@ Cloudflare D1 ──────────┘                               pe
    └──► Worker de Telegram: consultas, pedidos y configuración; misma cascada IA
 ```
 
-Adidas y Nike se ejecutan por defecto; las marcas de Simon (Coach Outlet, Aeropostale,
-Fossil, Michael Kors y Guess) se ejecutan explícitamente.
+Adidas, Nike y Old Navy se ejecutan por defecto; las marcas de Simon (Coach Outlet, Aeropostale,
+Fossil, Michael Kors, Guess y Puma) se ejecutan explícitamente.
 Otros proveedores no deben asumirse implementados. El hunter, el job de imágenes y el refresco del catálogo son procesos locales
 separados. No hay un encadenamiento ni un horario automático configurado en el repositorio:
 se ejecutan manualmente o mediante un programador externo. El Worker recibe mensajes por
@@ -37,13 +37,14 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 ### Flujo de ofertas y persistencia
 
 1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) consulta la configuración
-   operativa en D1 y ejecuta Adidas y Nike por separado. Adidas usa sesión local y Playwright;
-   Nike consulta sus API públicas. Simon consulta el catálogo público de Shopify para
-   Coach Outlet, Aeropostale, Fossil, Michael Kors y Guess cuando se seleccionan explícitamente.
+   operativa en D1 y ejecuta Adidas, Nike y Old Navy por separado. Adidas usa sesión local y Playwright;
+   Nike consulta sus API públicas; Old Navy obtiene el catálogo público desde el navegador.
+   Simon consulta Shopify para Coach Outlet, Aeropostale, Fossil, Michael Kors, Guess y Puma
+   cuando se seleccionan explícitamente.
    Filtran y ordenan ofertas, eliminan IDs repetidos y verifican las tallas disponibles cuando es posible.
    No descargan imágenes.
 2. **Archivo local.** El orquestador escribe hasta 30 promociones de Adidas o Nike, o hasta
-   la suma de las cuotas de cada marca de Simon, con precios, tallas,
+   la suma de las cuotas de Old Navy o de cada marca de Simon, con precios, tallas,
    enlaces, `scanRunId` y estado en `<raíz>\<tienda>\YYYY-MM-DD\promos.json`, usando la
    fecha de Costa Rica. La ruta diaria es compartida por las corridas del mismo día, por
    lo que una corrida posterior reemplaza el manifiesto anterior. El archivo incluye URLs,
@@ -65,8 +66,8 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 El manifiesto se escribe antes de sincronizar y conciliar D1; archivo y base de datos no
 comparten una transacción. Los errores se registran y la corrida puede quedar incompleta;
 consulta el estado y los reportes antes de continuar. La ejecución independiente
-`hunt:adidas`, `hunt:nike`, `hunt:coach` (o `hunt:simon`), `hunt:aero`, `hunt:fossil`
-y `hunt:mk` y `hunt:guess` no sincronizan ni concilian las
+`hunt:adidas`, `hunt:nike`, `hunt:old-navy`, `hunt:coach` (o `hunt:simon`), `hunt:aero`,
+`hunt:fossil`, `hunt:mk`, `hunt:guess` y `hunt:puma` no sincronizan ni concilian las
 promociones; ver [Sale Hunter de Adidas](#sale-hunter-de-adidas),
 [Nike](#sale-hunter-de-nike) y [Simon](#sale-hunter-de-simon).
 
@@ -306,7 +307,7 @@ consulta no necesita IA. Las fotos no se utilizan para buscar productos.
 ### Sale Hunter de Adidas
 
 **Orden de ejecución:** primero actualiza la sesión (`npm run session:refresh`, genera
-`session.json`) y después ejecuta el hunter. `npm start` ejecuta Adidas y Nike; para ejecutar
+`session.json`) y después ejecuta el hunter. `npm start` ejecuta Adidas, Nike y Old Navy; para ejecutar
 solo Adidas usa `npm start -- --store=adidas`. Sin un `session.json` válido Adidas falla y
 registra el fallo en D1, pero Nike puede continuar.
 
@@ -509,7 +510,7 @@ no sincroniza ni concilia promociones.
 
 ### Sale Hunter de Nike
 
-Desde `sale-hunter`, ejecuta ambas tiendas con `npm start` o solo Nike con:
+Desde `sale-hunter`, ejecuta las tiendas predeterminadas con `npm start` o solo Nike con:
 
 ```powershell
 # Para permitir el respaldo de tallas en la página, configura CDP_ENDPOINT
@@ -541,6 +542,42 @@ sincroniza y concilia D1 con un ID propio. Configura `NIKE_EXPORT_DIR` o
 no sincroniza ni concilia D1. Ambos comandos escriben en la misma ruta diaria: una
 corrida posterior reemplaza el manifiesto anterior. `sizes:update` solo admite
 manifiestos de Adidas.
+
+### Sale Hunter de Old Navy
+
+Desde `sale-hunter`, la primera opción consulta el catálogo y escribe únicamente el
+manifiesto; no consulta ni modifica D1 ni descarga imágenes:
+
+```powershell
+npm run hunt:old-navy
+npm run hunt:old-navy -- --old-navy-pages=5 "--old-navy-cuotas=mujer:20,hombre:15,ninos:15,bebes:10"
+# Flujo orquestado: consulta configuración y sincroniza D1 si el escaneo terminó completo.
+npm start -- --store=old-navy
+# Después de autorizar D1 e imágenes, desde image-job:
+npm run daily -- --only=old-navy
+```
+
+La carpeta es `<raíz>\old-navy\YYYY-MM-DD`; `OLD_NAVY_EXPORT_DIR` o
+`FACILITA_EXPORT_DIR` cambian la raíz. Cada corrida puede reemplazar el manifiesto
+del mismo día. Por defecto selecciona hasta 30 ofertas de mujer y 30 de hombre
+(niños y bebés quedan en 0, pero se pueden activar con `--old-navy-cuotas`); no rellena
+faltantes con otra categoría. Se excluyen medias, guantes, gorros, headbands,
+stockings, bolsas, bufandas, decoración navideña y accesorios. `--min-discount=5` es el mínimo predeterminado y `--old-navy-pages`
+limita las páginas por departamento (30 por defecto, máximo 100).
+
+La página pública solicita el catálogo JSON de Gap desde un navegador Chrome
+aislado; el hunter utiliza el ID de color para asociar precios e imagen y excluye
+tipos de precio no verificados. No suma códigos, membresías ni descuentos sujetos
+a un mínimo de compra. Las tallas se leen de la ficha pública de cada promo
+(`window.__PRODUCT_PAGE_STATE__`, SKUs con inventario por color), uniendo los
+ajustes Regular, Tall y Petite (p. ej. `Tall M`); las agotadas se omiten y las
+promos sin ninguna talla disponible se descartan. Si una ficha no se puede leer,
+la promo queda con `sizesChecked: false` y una advertencia en
+`scanStatus.sizeWarnings`. Los tipos de producto ambiguos o incompatibles
+con el departamento se omiten y se registran en `scanStatus.ambiguousTypes`.
+Si hay bloqueo, error o se alcanza el límite de páginas, el manifiesto queda
+incompleto y el orquestador no sincroniza ni concilia Old Navy en D1.
+La disponibilidad y los precios pueden cambiar después del escaneo.
 
 ### Sale Hunter de Simon
 
@@ -658,7 +695,7 @@ npm run hunt:guess -- "--guess-cuotas=ropa:15"
 npm start -- --store=simon-guess "--guess-cuotas=ropa:15,accesorios:3"
 ```
 
-`npm start` sin opciones sigue ejecutando Adidas y Nike; las marcas de Simon se
+`npm start` sin opciones ejecuta Adidas, Nike y Old Navy; las marcas de Simon se
 ejecutan solo de forma explícita. El catálogo
 público Shopify se consulta sin clave ni sesión; se verifica la moneda USD en
 `meta.json`. Coach Outlet consulta hasta 20 páginas de 48 productos; Aeropostale,

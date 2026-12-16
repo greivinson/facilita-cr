@@ -12,6 +12,7 @@
     "cdp:start": "node scripts/start-chrome-cdp.js",
     "hunt:adidas": "node hunters/adidas.js",
     "hunt:nike": "node hunters/nike.js",
+    "hunt:old-navy": "node hunters/old-navy.js",
     "hunt:simon": "node hunters/simon-coach.js",
     "hunt:coach": "node hunters/simon-coach.js",
     "hunt:aero": "node hunters/simon-aeropostale.js",
