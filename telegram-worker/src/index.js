@@ -15,6 +15,7 @@ import {
 import { createCascadeProviders, runProviderCascade } from "../../ai-fallback/provider-cascade.js";
 import { deepSeekModelId } from "../../ai-fallback/providers/deepseek.js";
 import { catalogAttemptRecent, catalogRefreshReminder, formatCatalogDate } from "../../shared/date.js";
+import { helpMessage, parseHelpRequest } from "./help.js";
 import { formatProducts, parseProductSearch, searchProducts } from "./product-search.js";
 
 async function getAvailableCatalogModels(db) {
@@ -419,20 +420,24 @@ export default {
       return new Response("OK");
     }
 
+    if (parseHelpRequest(userText)) {
+      await sendTelegram(chatId, helpMessage(), env, { plain: true });
+      return new Response("OK");
+    }
+
     const search = parseProductSearch(userText);
     if (search !== null) {
-      let answer;
+      let answers;
       try {
-        answer = formatProducts(await searchProducts(env.DB, search));
-        if (answer.length > 4096) {
-          answer = "La respuesta es demasiado extensa. Busca por un nombre más específico o por código.";
-        }
+        answers = formatProducts(await searchProducts(env.DB, search));
       } catch (error) {
         console.error("No se pudo consultar el catálogo de productos.", error.name);
-        answer = error.message.startsWith("Escribe ")
-          ? error.message : "⚠️ No pude consultar el catálogo en D1. Inténtalo más tarde.";
+        answers = [error.message.startsWith("Escribe ")
+          ? error.message : "⚠️ No pude consultar el catálogo en D1. Inténtalo más tarde."];
       }
-      await sendTelegram(chatId, answer, env, { plain: true });
+      for (const answer of answers) {
+        await sendTelegram(chatId, answer, env, { plain: true });
+      }
       return new Response("OK");
     }
 
@@ -491,8 +496,9 @@ export default {
           `*¿Qué puedes decirme?*\n` +
           `📦 "Nuevo pedido para Carlos: Tenis Nike $<precio>, peso <libras>, talla <talla>"\n` +
           `💰 "¿Quiénes tienen saldo pendiente?"\n` +
-          `🔎 /buscar nombre o código, o escribe "busca ofertas de Galaxy".\n` +
+          `🔎 /buscar nombre o código, /marca coach descuento, o "busca ofertas de old navy chaqueta".\n` +
           `⚙️ "Actualiza el tipo de cambio a <valor>" o "/modelos"\n\n` +
+          `❓ Escribe /ayuda o "¿qué puedo hacer?" para ver todo con ejemplos.\n\n` +
           `¡Listo para cotizar y registrar! 🚀`,
         env
       );

@@ -292,17 +292,28 @@ secreto remoto exista.
 
 Después de desplegar, registra en Telegram el webhook `https://api.telegram.org/bot<TU_TOKEN>/setWebhook?url=<URL_DEL_WORKER>`.
 
+Los usuarios autorizados pueden escribir `/ayuda`, `/help` o "¿qué puedo hacer?" para recibir
+la lista de funciones del chat con un ejemplo de cada una (respuesta fija, sin IA).
+
 Los usuarios autorizados pueden consultar productos con `/buscar Galaxy`,
 `/producto IE0552`, `buscar Galaxy`, `busca Galaxy`, `busque Galaxy`,
 `busca ofertas de Galaxy`, `dame esta oferta Galaxy`, `oferta Galaxy` o
 `muéstrame la oferta de Galaxy` (también `muestrame`, sin tilde). Las frases se
-reconocen al comienzo del mensaje; si falta el producto o código, el bot lo solicita.
-La consulta acepta entre 2 y 100 caracteres y hasta ocho palabras.
+reconocen al comienzo del mensaje; si falta el producto, código o marca, el bot lo solicita
+y lista las marcas. La consulta acepta hasta 100 caracteres y hasta ocho palabras.
+
+La búsqueda ignora mayúsculas, acentos y guiones, y exige que todas las palabras aparezcan
+(en cualquier orden) en el título, código, marca, categoría o colores. Se reconocen alias de
+marca (`old navy`, `oldnavy`, `adidas`, `nike`, `coach`, `aeropostale`, `fossil`, `michael kors`,
+`guess`, `puma`) y el comando `/marca <nombre>` (p. ej. `/marca coach chaqueta`). Las palabras
+`descuento`, `reciente` y `barato` ordenan por mayor descuento, más recientes o menor precio.
 
 El bot consulta el catálogo ya guardado en D1, no busca ofertas nuevas en las tiendas,
-y devuelve hasta cinco coincidencias con el precio y las tallas de la observación más
-reciente cuando están disponibles. Son datos históricos y pueden haber cambiado; la
-consulta no necesita IA. Las fotos no se utilizan para buscar productos.
+y devuelve hasta 20 coincidencias (en varios mensajes si hace falta) con título, código,
+marca, categoría, colores, precio de oferta vs. original, % de descuento, total estimado en
+colones, solo miembros, fecha de primera detección, última vez visto y tallas. Son datos
+históricos y pueden haber cambiado; la consulta no necesita IA. Las fotos no se utilizan
+para buscar productos.
 
 ### Sale Hunter de Adidas
 
