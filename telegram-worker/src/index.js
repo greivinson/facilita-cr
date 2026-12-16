@@ -496,7 +496,7 @@ export default {
           `*¿Qué puedes decirme?*\n` +
           `📦 "Nuevo pedido para Carlos: Tenis Nike $<precio>, peso <libras>, talla <talla>"\n` +
           `💰 "¿Quiénes tienen saldo pendiente?"\n` +
-          `🔎 /buscar nombre o código, /marca coach descuento, o "busca ofertas de old navy chaqueta".\n` +
+          `🔎 /buscar nombre o código, /marca coach /genero hombre, o "busca ofertas de old navy chaqueta".\n` +
           `⚙️ "Actualiza el tipo de cambio a <valor>" o "/modelos"\n\n` +
           `❓ Escribe /ayuda o "¿qué puedo hacer?" para ver todo con ejemplos.\n\n` +
           `¡Listo para cotizar y registrar! 🚀`,

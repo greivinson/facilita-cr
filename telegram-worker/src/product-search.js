@@ -13,6 +13,16 @@ export const BRANDS = [
   { provider: "simon-puma", label: "Puma (Simon)", aliases: ["simon puma", "puma"] },
 ];
 
+export const GENDERS = [
+  { key: "mujer", label: "Mujer", words: ["mujer", "mujeres", "dama", "damas", "women", "womens", "woman", "womans", "ladies", "lady", "female"] },
+  { key: "hombre", label: "Hombre", words: ["hombre", "hombres", "caballero", "caballeros", "men", "mens", "man", "mans", "male"] },
+  { key: "ninos", label: "Niños", words: ["ninos", "nino", "ninas", "nina", "kids", "kid", "boys", "boy", "girls", "girl", "baby", "toddler", "toddlers", "infant"] },
+  { key: "unisex", label: "Unisex", words: ["unisex"] },
+];
+
+const GENDER_WORDS = Object.fromEntries(GENDERS.flatMap((g) => g.words.map((w) => [w, g.key])));
+const GENDER_LABEL = Object.fromEntries(GENDERS.map((g) => [g.key, g.label]));
+
 const SORT_WORDS = {
   descuento: "discount", descuentos: "discount",
   reciente: "recent", recientes: "recent", nuevo: "recent", nuevos: "recent", nueva: "recent", nuevas: "recent",
@@ -27,38 +37,80 @@ export function normalizeText(value) {
 // D1 no incluye unaccent: se normaliza la columna con el mismo criterio que normalizeText.
 function sqlNormalized(expression) {
   let sql = `LOWER(${expression})`;
-  for (const [from, to] of [["á", "a"], ["é", "e"], ["í", "i"], ["ó", "o"], ["ú", "u"], ["ü", "u"], ["ñ", "n"], ["-", " "], ["_", " "]]) {
-    sql = `REPLACE(${sql}, '${from}', '${to}')`;
+  for (const [from, to] of [
+    ["á", "a"], ["é", "e"], ["í", "i"], ["ó", "o"], ["ú", "u"], ["ü", "u"], ["ñ", "n"],
+    ["-", " "], ["_", " "], ["/", " "], ["'", " "], ["’", " "], [",", " "], ["|", " "], ["(", " "], [")", " "], [".", " "],
+  ]) {
+    const escaped = from.replace(/'/g, "''");
+    sql = `REPLACE(${sql}, '${escaped}', '${to}')`;
   }
   return sql;
 }
 
 export function brandsList() {
-  return "Marcas disponibles:\n" + BRANDS.map((b) => `• ${b.label}`).join("\n") +
-    "\n\nEjemplos: /marca coach descuento · /buscar old navy chaqueta";
+  return "Marcas: " + BRANDS.map((b) => b.label).join(", ") +
+    "\nGéneros: " + GENDERS.map((g) => g.label).join(", ") +
+    "\n\nEjemplos combinados:\n• /marca coach /genero hombre\n• /genero mujer /marca puma\n• /marca old navy mujer descuento\n• /buscar coach chaqueta hombre";
+}
+
+const BRAND_CANDIDATES = BRANDS
+  .flatMap((b) => b.aliases.map((alias) => ({ b, tokens: normalizeText(alias).split(" ") })))
+  .sort((x, y) => y.tokens.length - x.tokens.length);
+
+function matchBrand(tokens, start) {
+  for (const candidate of BRAND_CANDIDATES) {
+    if (candidate.tokens.every((token, offset) => tokens[start + offset] === token)) return candidate;
+  }
+  return null;
 }
 
 export function parseSearchQuery(input) {
   const normalized = normalizeText(typeof input === "string" ? input : "");
-  let rest = ` ${normalized} `;
+  const tokens = normalized.split(" ").filter(Boolean);
   let brand = null;
-  const candidates = BRANDS.flatMap((b) => b.aliases.map((alias) => ({ b, alias })))
-    .sort((x, y) => y.alias.length - x.alias.length);
-  for (const { b, alias } of candidates) {
-    const needle = ` ${alias} `;
-    if (rest.includes(needle)) {
-      brand = b;
-      rest = rest.replace(needle, " ");
-      break;
+  let gender = null;
+  let sort = "default";
+  let missingBrand = false;
+  let missingGender = false;
+  const terms = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const word = tokens[i];
+    if (word === "marca" || word === "brand") {
+      const match = matchBrand(tokens, i + 1);
+      if (!match) { missingBrand = true; continue; }
+      brand = match.b;
+      i += match.tokens.length;
+      continue;
+    }
+    if (word === "genero" || word === "gender") {
+      const next = tokens[i + 1];
+      if (!next) { missingGender = true; continue; }
+      if (!GENDER_WORDS[next]) throw new Error("Escribe un género válido: mujer, hombre, niños o unisex.");
+      gender = GENDER_WORDS[next];
+      i++;
+      continue;
+    }
+    const match = matchBrand(tokens, i);
+    if (match) {
+      brand = match.b;
+      i += match.tokens.length - 1;
+      continue;
+    }
+    if (GENDER_WORDS[word]) { gender = GENDER_WORDS[word]; continue; }
+    if (SORT_WORDS[word]) { sort = SORT_WORDS[word]; continue; }
+    terms.push(word);
+  }
+  return { brand, gender, sort, terms, missingBrand, missingGender };
+}
+
+export function detectGender(category, title) {
+  for (const text of [category, title]) {
+    const words = normalizeText(typeof text === "string" ? text : "").split(" ").filter(Boolean);
+    for (const word of words) {
+      if (GENDER_WORDS[word]) return GENDERS.find((g) => g.key === GENDER_WORDS[word]).label;
     }
   }
-  let sort = "default";
-  const terms = [];
-  for (const word of rest.split(" ").filter(Boolean)) {
-    if (SORT_WORDS[word]) sort = SORT_WORDS[word];
-    else terms.push(word);
-  }
-  return { brand, sort, terms };
+  return "No especificado";
 }
 
 const PRODUCT_SELECT = `
@@ -76,8 +128,13 @@ const PRODUCT_SELECT = `
   )`;
 
 export function parseProductSearch(text) {
-  const command = text.match(/^\/(?:buscar|producto|marca)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
-  if (command) return command[1] || "";
+  const command = text.match(/^\/(buscar|producto|marca|genero)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+  if (command) {
+    const name = command[1].toLowerCase();
+    const rest = command[2] || "";
+    if (name === "marca" || name === "genero") return rest ? `${name} ${rest}` : name;
+    return rest;
+  }
 
   const verb = text.match(/^(?:buscar|busca|busque|busqué)(?:\s+([\s\S]*))?$/i);
   if (verb) {
@@ -95,9 +152,12 @@ export function parseProductSearch(text) {
 export async function searchProducts(db, input) {
   const query = typeof input === "string" ? input.trim() : "";
   if (query.length > 100) throw new Error("Escribe hasta 100 caracteres para buscar el producto.");
-  const { brand, sort, terms } = parseSearchQuery(query);
-  if (!brand && !terms.length) {
-    throw new Error("Escribe ≥ 2 caracteres del nombre, código o marca.\n\n" + brandsList());
+  const { brand, gender, sort, terms, missingBrand, missingGender } = parseSearchQuery(query);
+  if (missingBrand || missingGender) {
+    throw new Error("Escribe una marca o género válido.\n\n" + brandsList());
+  }
+  if (!brand && !gender && !terms.length) {
+    throw new Error("Escribe ≥ 2 caracteres del nombre, código, marca o género.\n\n" + brandsList());
   }
   if (terms.length > 8) throw new Error("Escribe hasta 8 palabras para buscar el producto.");
   const haystack = sqlNormalized(
@@ -109,6 +169,12 @@ export async function searchProducts(db, input) {
   if (brand) {
     where.push("LOWER(p.proveedor) = ?");
     params.push(brand.provider);
+  }
+  if (gender) {
+    const words = GENDERS.find((g) => g.key === gender).words;
+    const text = `(' ' || ${sqlNormalized("COALESCE(p.categoria, '') || ' ' || p.titulo")} || ' ')`;
+    where.push("(" + words.map(() => `${text} LIKE ?`).join(" OR ") + ")");
+    params.push(...words.map((word) => `% ${word} %`));
   }
   for (const term of terms) {
     where.push(`${haystack} LIKE ?`);
@@ -157,6 +223,7 @@ function formatProduct(p) {
     p.titulo,
     `Código: ${p.producto_id_tienda} | ${p.proveedor} ${p.mercado}`,
     ...(p.categoria ? [`Categoría: ${p.categoria}`] : []),
+    `Género: ${detectGender(p.categoria, p.titulo)}`,
     ...(p.colores ? [`Colores: ${p.colores}`] : []),
     `Precio observado: ${price}${crc}`,
     ...(p.solo_miembros ? ["Solo miembros: sí"] : []),

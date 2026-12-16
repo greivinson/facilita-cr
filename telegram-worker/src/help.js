@@ -29,6 +29,8 @@ export function helpMessage() {
     "🔎 Buscar ofertas guardadas",
     "• Por nombre o código: /buscar chaqueta",
     "• Por marca: /marca coach  ·  busca ofertas de old navy",
+    "• Por género: /genero hombre  ·  /genero mujer  ·  /genero niños",
+    "• Combinadas: /marca coach /genero hombre  ·  /genero mujer /marca puma",
     "• Marcas: Old Navy, Adidas, Nike, Coach, Aeropostale, Fossil, Michael Kors, Guess, Puma",
     "• Ordenar: agrega descuento, reciente o barato → /marca puma descuento",
     "• Muestra precio, % de descuento, tallas, colores y cuándo se detectó la oferta",

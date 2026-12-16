@@ -305,12 +305,15 @@ y lista las marcas. La consulta acepta hasta 100 caracteres y hasta ocho palabra
 La búsqueda ignora mayúsculas, acentos y guiones, y exige que todas las palabras aparezcan
 (en cualquier orden) en el título, código, marca, categoría o colores. Se reconocen alias de
 marca (`old navy`, `oldnavy`, `adidas`, `nike`, `coach`, `aeropostale`, `fossil`, `michael kors`,
-`guess`, `puma`) y el comando `/marca <nombre>` (p. ej. `/marca coach chaqueta`). Las palabras
+`guess`, `puma`) y el comando `/marca <nombre>` (p. ej. `/marca coach chaqueta`). El comando
+`/genero <mujer|hombre|niños|unisex>` filtra por género, y ambos filtros se pueden combinar en
+cualquier orden con texto (`/marca coach /genero hombre`, `/genero mujer /marca puma`,
+`/marca old navy mujer descuento`). Las palabras
 `descuento`, `reciente` y `barato` ordenan por mayor descuento, más recientes o menor precio.
 
 El bot consulta el catálogo ya guardado en D1, no busca ofertas nuevas en las tiendas,
 y devuelve hasta 20 coincidencias (en varios mensajes si hace falta) con título, código,
-marca, categoría, colores, precio de oferta vs. original, % de descuento, total estimado en
+marca, categoría, género (inferido de categoría y título), colores, precio de oferta vs. original, % de descuento, total estimado en
 colones, solo miembros, fecha de primera detección, última vez visto y tallas. Son datos
 históricos y pueden haber cambiado; la consulta no necesita IA. Las fotos no se utilizan
 para buscar productos.
