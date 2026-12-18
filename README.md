@@ -27,7 +27,7 @@ Cloudflare D1 ──────────┘                               pe
    └──► Worker de Telegram: consultas, pedidos y configuración; misma cascada IA
 ```
 
-Adidas, Nike y Old Navy se ejecutan por defecto; las marcas de Simon (Coach Outlet, Aeropostale,
+Adidas, Nike, Old Navy y New Balance se ejecutan por defecto; las marcas de Simon (Coach Outlet, Aeropostale,
 Fossil, Michael Kors, Guess y Puma) se ejecutan explícitamente.
 Otros proveedores no deben asumirse implementados. El hunter, el job de imágenes y el refresco del catálogo son procesos locales
 separados. No hay un encadenamiento ni un horario automático configurado en el repositorio:
@@ -37,14 +37,16 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 ### Flujo de ofertas y persistencia
 
 1. **Búsqueda.** [`sale-hunter/index.js`](sale-hunter/index.js) consulta la configuración
-   operativa en D1 y ejecuta Adidas, Nike y Old Navy por separado. Adidas usa sesión local y Playwright;
-   Nike consulta sus API públicas; Old Navy obtiene el catálogo público desde el navegador.
+   operativa en D1 y ejecuta Adidas, Nike, Old Navy y New Balance por separado. Adidas usa sesión local y Playwright;
+   Nike consulta sus API públicas; Old Navy obtiene el catálogo público desde el navegador;
+   New Balance lee el HTML de sus categorías de ofertas y la API JSON `Product-Variation` desde Chrome
+   (CDP o perfil persistente; el sitio bloquea peticiones sin navegador).
    Simon consulta Shopify para Coach Outlet, Aeropostale, Fossil, Michael Kors, Guess y Puma
    cuando se seleccionan explícitamente.
    Filtran y ordenan ofertas, eliminan IDs repetidos y verifican las tallas disponibles cuando es posible.
    No descargan imágenes.
 2. **Archivo local.** El orquestador escribe hasta 30 promociones de Adidas o Nike, o hasta
-   la suma de las cuotas de Old Navy o de cada marca de Simon, con precios, tallas,
+   la suma de las cuotas de Old Navy, New Balance o de cada marca de Simon, con precios, tallas,
    enlaces, `scanRunId` y estado en `<raíz>\<tienda>\YYYY-MM-DD\promos.json`, usando la
    fecha de Costa Rica. La ruta diaria es compartida por las corridas del mismo día, por
    lo que una corrida posterior reemplaza el manifiesto anterior. El archivo incluye URLs,
@@ -66,10 +68,11 @@ webhook y comparte D1, pero no inicia esos procesos locales.
 El manifiesto se escribe antes de sincronizar y conciliar D1; archivo y base de datos no
 comparten una transacción. Los errores se registran y la corrida puede quedar incompleta;
 consulta el estado y los reportes antes de continuar. La ejecución independiente
-`hunt:adidas`, `hunt:nike`, `hunt:old-navy`, `hunt:coach` (o `hunt:simon`), `hunt:aero`,
-`hunt:fossil`, `hunt:mk`, `hunt:guess` y `hunt:puma` no sincronizan ni concilian las
+`hunt:adidas`, `hunt:nike`, `hunt:old-navy`, `hunt:new-balance`, `hunt:coach` (o `hunt:simon`),
+`hunt:aero`, `hunt:fossil`, `hunt:mk`, `hunt:guess` y `hunt:puma` no sincronizan ni concilian las
 promociones; ver [Sale Hunter de Adidas](#sale-hunter-de-adidas),
-[Nike](#sale-hunter-de-nike) y [Simon](#sale-hunter-de-simon).
+[Nike](#sale-hunter-de-nike), [New Balance](#sale-hunter-de-new-balance) y
+[Simon](#sale-hunter-de-simon).
 
 ### Flujo de imágenes y diseños
 
@@ -304,10 +307,12 @@ y lista las marcas. La consulta acepta hasta 100 caracteres y hasta ocho palabra
 
 La búsqueda ignora mayúsculas, acentos y guiones, y exige que todas las palabras aparezcan
 (en cualquier orden) en el título, código, marca, categoría o colores. Se reconocen alias de
-marca (`old navy`, `oldnavy`, `adidas`, `nike`, `coach`, `aeropostale`, `fossil`, `michael kors`,
-`guess`, `puma`) y el comando `/marca <nombre>` (p. ej. `/marca coach chaqueta`). El comando
-`/genero <mujer|hombre|niños|unisex>` filtra por género, y ambos filtros se pueden combinar en
-cualquier orden con texto (`/marca coach /genero hombre`, `/genero mujer /marca puma`,
+marca (`old navy`, `oldnavy`, `new balance`, `newbalance`, `jnbo`, `nb`, `adidas`, `nike`, `coach`,
+`aeropostale`, `fossil`, `michael kors`, `guess`, `puma`) y el comando `/marca <nombre>`
+(p. ej. `/marca coach chaqueta`). El comando
+`/genero <mujer|hombre|niños|unisex>` filtra por género; al buscar `mujer` u `hombre` se incluyen
+también los productos `Unisex` (los `gender neutral` cuentan como Unisex), y ambos filtros se pueden
+combinar en cualquier orden con texto (`/marca coach /genero hombre`, `/genero mujer /marca puma`,
 `/marca old navy mujer descuento`). Las palabras
 `descuento`, `reciente` y `barato` ordenan por mayor descuento, más recientes o menor precio.
 
@@ -321,7 +326,7 @@ para buscar productos.
 ### Sale Hunter de Adidas
 
 **Orden de ejecución:** primero actualiza la sesión (`npm run session:refresh`, genera
-`session.json`) y después ejecuta el hunter. `npm start` ejecuta Adidas, Nike y Old Navy; para ejecutar
+`session.json`) y después ejecuta el hunter. `npm start` ejecuta Adidas, Nike, Old Navy y New Balance; para ejecutar
 solo Adidas usa `npm start -- --store=adidas`. Sin un `session.json` válido Adidas falla y
 registra el fallo en D1, pero Nike puede continuar.
 
@@ -593,6 +598,56 @@ Si hay bloqueo, error o se alcanza el límite de páginas, el manifiesto queda
 incompleto y el orquestador no sincroniza ni concilia Old Navy en D1.
 La disponibilidad y los precios pueden cambiar después del escaneo.
 
+### Sale Hunter de New Balance
+
+Joe's New Balance Outlet (`www.joesnewbalanceoutlet.com`, Salesforce Commerce Cloud) se
+registra como proveedor `New-Balance` con carpeta `new-balance`. La página `/idme/idme.html`
+solo muestra el descuento de ID.me; las ofertas se leen de `/men/deals/` y `/women/deals/`.
+El sitio bloquea peticiones sin navegador (HTTP 403), por lo que el hunter usa Chrome real
+(`launchBrowserContext`: CDP si `CDP_ENDPOINT` está disponible, como Adidas/Nike, o perfil
+persistente) y hace pausas entre peticiones. Ante 403, error o límite de páginas marca el
+escaneo como incompleto y el orquestador no sincroniza ni concilia New Balance en D1.
+
+```powershell
+npm run hunt:new-balance
+npm run hunt:new-balance -- --new-balance-pages=5 "--new-balance-cuotas=calzado:20,ropa:10,accesorios:5"
+npm start -- --store=new-balance
+npm run daily -- --only=new-balance
+```
+
+Cada corrida escribe en `<raíz>\new-balance\YYYY-MM-DD\promos.json`
+(`NEW_BALANCE_EXPORT_DIR` o `FACILITA_EXPORT_DIR` cambian la raíz). El catálogo se pagina con
+`?start=<inicio>&sz=100` (hasta 10 páginas por categoría con `--new-balance-pages`); las
+tarjetas se leen del HTML (nombre, categoría/género, precio original y de oferta, badges,
+aviso de promoción e imagen) y el detalle se verifica con la API JSON
+`/on/demandware.store/Sites-JNBO-Site/en_US/Product-Variation?pid=<id>&quantity=1`.
+
+- **Cuotas:** `calzado:60, ropa:60, accesorios:25` (máx. 145; `--new-balance-cuotas=clave:n,...`).
+  No se rellenan faltantes con otro grupo. No hay categoría ni cuota para niños/kids: no se
+  escanean `/kids/deals/` y se descartan los productos infantiles. También se excluyen los
+  zapatos de deportes específicos: béisbol/sóftbol, fútbol americano, soccer, lacrosse, track &
+  field, cleats, spikes y turfs, además de los modelos de rendimiento `FreezeLX`, `BurnX`,
+  `SuperComp SD-X/MD-X/PWR-X` y `Flite-S` aunque la web los clasifique en otra categoría; las
+  medias (`socks`), los accesorios de cabeza y manos (`hats`, `caps`, `beanies`, `headwear`,
+  `visors`, `gloves`, `mittens`) y la ropa interior amplia (`underwear`, `underpants`, `briefs`,
+  `boxers`, `panties`, `bras`, `bralettes`, `lingerie`, `shapewear`, `undershirts`, `camisoles`),
+  con contadores `excludedKids`, `excludedSports`, `excludedSocks`, `excludedHeadwear` y
+  `excludedUnderwear` en `scanStatus`.
+  `/top-gifts/` es opcional (`--new-balance-gifts=1`). Final Sale no se usa como fuente.
+- **Género:** se guarda como dato por oferta (`Hombre`, `Mujer`, `Unisex`) desde la categoría
+  de la tarjeta (incluye `Gender Neutral` como Unisex); no es una cuota.
+- **Tallas:** se leen de `variationAttributes.size` (`selectable: true`) de la variación del
+  estilo/color seleccionado (o de un estilo alternativo si el precio no coincide), con
+  `sizesSource: "ficha"`; las promos sin tallas disponibles se descartan y las fichas que
+  fallan quedan con `sizesChecked: false` y aviso en `scanStatus.sizeWarnings`. Si el producto
+  tiene varios anchos, la talla conserva el ancho seleccionado cuando no es «Standard».
+- **Descuento:** precio de lista frente a precio de oferta vigente; mínimo `--min-discount=5`.
+  Las promociones extra en bolsa («Extra 40% off…», «Extra 50% off…») y el 10 % de ID.me se
+  guardan como texto informativo (`badge`/`promotions`) y **no** se suman al precio ni al
+  descuento.
+- **Bloqueo:** un 403 o la página «Oops! Something went wrong» detienen el escaneo; no se
+  reintenta evadiendo la protección.
+
 ### Sale Hunter de Simon
 
 Simon (shop.simon.com) soporta seis marcas: Coach Outlet, Aeropostale, Fossil,
@@ -709,7 +764,7 @@ npm run hunt:guess -- "--guess-cuotas=ropa:15"
 npm start -- --store=simon-guess "--guess-cuotas=ropa:15,accesorios:3"
 ```
 
-`npm start` sin opciones ejecuta Adidas, Nike y Old Navy; las marcas de Simon se
+`npm start` sin opciones ejecuta Adidas, Nike, Old Navy y New Balance; las marcas de Simon se
 ejecutan solo de forma explícita. El catálogo
 público Shopify se consulta sin clave ni sesión; se verifica la moneda USD en
 `meta.json`. Coach Outlet consulta hasta 20 páginas de 48 productos; Aeropostale,

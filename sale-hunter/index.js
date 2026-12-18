@@ -24,6 +24,9 @@ import {
 import {
   exportOldNavyDailyPromos, huntOldNavyDeals, parseOldNavyQuotas, resolveOldNavyQuotas,
 } from './hunters/old-navy.js';
+import {
+  exportNewBalanceDailyPromos, huntNewBalanceDeals, parseNewBalanceQuotas, resolveNewBalanceQuotas,
+} from './hunters/new-balance.js';
 import { loadAdidasSession } from './hunters/session-config.js';
 import { randomUUID } from 'node:crypto';
 import { getOperationalSettings, syncHuntedDeals } from '../shared/d1.js';
@@ -352,6 +355,19 @@ const API_STORES = Object.freeze({
     }),
     extraManifestOptions: () => ({}),
   },
+  'new-balance': {
+    provider: 'New-Balance',
+    hunt: huntNewBalanceDeals,
+    huntDependency: 'huntNewBalanceDeals',
+    export: exportNewBalanceDailyPromos,
+    exportDependency: 'exportNewBalanceManifest',
+    buildOptions: (options) => ({
+      minDiscount: options.minDiscount ?? 5, maxPages: options.newBalanceMaxPages ?? 10,
+      quotas: options.newBalanceQuotas, delayMs: options.newBalanceDelayMs ?? 1000,
+      incluirGifts: options.newBalanceIncluirGifts === true,
+    }),
+    extraManifestOptions: (options) => ({ quotas: options.newBalanceQuotas }),
+  },
   'simon-coach': {
     provider: 'Simon-Coach',
     hunt: huntCoachDeals,
@@ -466,8 +482,8 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
       results.errors.push({ step: `${store}-manifest`, hunter: provider, message: error.message });
       console.error(`❌ No se pudo guardar el manifiesto ${provider}:`, error.message);
     }
-    if (store === 'old-navy' && (meta.blocked || meta.error || meta.failures?.length)) {
-      console.error('❌ Old Navy: escaneo incompleto; no se sincroniza ni concilia D1.');
+    if ((store === 'old-navy' || store === 'new-balance') && (meta.blocked || meta.error || meta.failures?.length)) {
+      console.error(`❌ ${provider}: escaneo incompleto; no se sincroniza ni concilia D1.`);
     } else try {
       await persistScan(results.stores[store], {
         scanRunId, provider, market: 'US',
@@ -505,7 +521,7 @@ async function runApiHunter(store, options = {}, dependencies = {}) {
 }
 
 const STORE_KEYS = Object.freeze([
-  'all', 'adidas', 'nike', 'old-navy',
+  'all', 'adidas', 'nike', 'old-navy', 'new-balance',
   'simon-coach', 'simon-aeropostale', 'simon-fossil', 'simon-michael-kors', 'simon-guess', 'simon-puma',
 ]);
 // Nombres cortos anteriores a la normalizacion; siguen aceptandose.
@@ -518,13 +534,17 @@ const STORE_ALIASES = Object.freeze({
   guess: 'simon-guess',
   gf: 'simon-guess',
   puma: 'simon-puma',
+  nb: 'new-balance',
+  newbalance: 'new-balance',
+  joes: 'new-balance',
+  jnbo: 'new-balance',
   // Nombre anterior de Guess, cuando se llamaba Simon-Guess-Factory.
   'simon-guess-factory': 'simon-guess',
 });
-const STORE_ALIAS_HINT = 'coach/simon, aero, fossil, mk, guess/gf y puma siguen aceptandose como alias';
+const STORE_ALIAS_HINT = 'coach/simon, aero, fossil, mk, guess/gf, puma, nb/newbalance/joes/jnbo siguen aceptandose como alias';
 
 function invalidStoreMessage() {
-  return 'Tienda inválida: use all, adidas, nike, old-navy, simon-coach, simon-aeropostale, simon-fossil, '
+  return 'Tienda inválida: use all, adidas, nike, old-navy, new-balance, simon-coach, simon-aeropostale, simon-fossil, '
     + `simon-michael-kors, simon-guess o simon-puma (${STORE_ALIAS_HINT}).`;
 }
 
@@ -570,6 +590,12 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
     if (store !== 'simon-puma') throw new TypeError('Las cuotas de Puma requieren --store=simon-puma.');
     resolvePumaQuotas(options.pumaQuotas);
   }
+  if (options.newBalanceQuotas !== undefined) {
+    if (store !== 'new-balance') {
+      throw new TypeError('Las cuotas de New Balance requieren --store=new-balance.');
+    }
+    resolveNewBalanceQuotas(options.newBalanceQuotas);
+  }
   const runs = {};
   const runStore = async (name, runner) => {
     try {
@@ -596,6 +622,7 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
   if (store === 'all' || store === 'adidas') runs.adidas = await runStore('adidas', runAdidasHunter);
   if (store === 'all' || store === 'nike') runs.nike = await runStore('nike', (opts, deps) => runApiHunter('nike', opts, deps));
   if (store === 'all' || store === 'old-navy') runs['old-navy'] = await runStore('old-navy', (opts, deps) => runApiHunter('old-navy', opts, deps));
+  if (store === 'all' || store === 'new-balance') runs['new-balance'] = await runStore('new-balance', (opts, deps) => runApiHunter('new-balance', opts, deps));
   if (store === 'simon-coach') runs['simon-coach'] = await runStore('simon-coach', (opts, deps) => runApiHunter('simon-coach', opts, deps));
   if (store === 'simon-aeropostale') runs['simon-aeropostale'] = await runStore('simon-aeropostale', (opts, deps) => runApiHunter('simon-aeropostale', opts, deps));
   if (store === 'simon-fossil') runs['simon-fossil'] = await runStore('simon-fossil', (opts, deps) => runApiHunter('simon-fossil', opts, deps));
@@ -608,8 +635,8 @@ export async function runSaleHunter(options = {}, dependencies = {}) {
     scanRunId: runs.adidas.scanRunId,
     scan: runs.adidas.scan,
     manifestPath: runs.adidas.manifestPath,
-    stores: { ...runs.adidas.stores, ...runs.nike.stores, ...runs['old-navy'].stores },
-    errors: [...runs.adidas.errors, ...runs.nike.errors, ...runs['old-navy'].errors],
+    stores: { ...runs.adidas.stores, ...runs.nike.stores, ...runs['old-navy'].stores, ...runs['new-balance'].stores },
+    errors: [...runs.adidas.errors, ...runs.nike.errors, ...runs['old-navy'].errors, ...runs['new-balance'].errors],
     runs,
   };
 }
@@ -627,6 +654,14 @@ function parseArguments(args) {
       options.oldNavyQuotas = parseOldNavyQuotas(value);
     } else if (key === '--old-navy-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
       options.oldNavyMaxPages = Number(value);
+    } else if (key === '--new-balance-cuotas' && options.newBalanceQuotas === undefined) {
+      options.newBalanceQuotas = parseNewBalanceQuotas(value);
+    } else if (key === '--new-balance-pages' && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100) {
+      options.newBalanceMaxPages = Number(value);
+    } else if (key === '--new-balance-delay' && /^\d+$/.test(value) && Number(value) >= 0 && Number(value) <= 60000) {
+      options.newBalanceDelayMs = Number(value);
+    } else if (key === '--new-balance-gifts' && ['0', '1', 'true', 'false'].includes(value)) {
+      options.newBalanceIncluirGifts = value === '1' || value === 'true';
     } else if (key === '--coach-cuotas' && options.coachQuotas === undefined) {
       options.coachQuotas = parseCoachQuotas(value);
     } else if (key === '--simon-cuotas' && options.coachQuotas === undefined) {

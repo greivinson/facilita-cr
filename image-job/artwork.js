@@ -11,7 +11,7 @@ import { isShopifySimonProvider } from '../shared/provider-brand.js';
 const requireFromHunter = createRequire(new URL('../sale-hunter/package.json', import.meta.url));
 const TEMPLATE_PATH = fileURLToPath(new URL('./template.html', import.meta.url));
 const RENDER_VERSION = 4;
-const COPY_VERSION = 1;
+const COPY_VERSION = 2;
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const safeName = (value) => String(value).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 60) || 'producto';
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) =>
@@ -74,7 +74,7 @@ export async function createArtworkRenderer() {
           if (!img.naturalWidth) throw new Error('No se pudo cargar la imagen del producto.');
         });
         await page.evaluate(() => {
-          for (const selector of ['.title', '.business-name', '.tagline', '.facts', '.price .amount', '.cta', '.contacts']) {
+          for (const selector of ['.title', '.business-name', '.tagline', '.price .amount', '.cta', '.contacts']) {
             const element = document.querySelector(selector);
             if (!element) throw new Error(`Falta ${selector} en la plantilla.`);
             let size = parseFloat(getComputedStyle(element).fontSize);
@@ -87,6 +87,30 @@ export async function createArtworkRenderer() {
           }
           const grid = document.querySelector('.sizes-grid');
           const facts = document.querySelector('.facts');
+          if (!facts) throw new Error('Falta .facts en la plantilla.');
+          const fitsFacts = () => facts.scrollHeight <= facts.clientHeight && facts.scrollWidth <= facts.clientWidth;
+          if (!fitsFacts()) {
+            let size = parseFloat(getComputedStyle(facts).fontSize);
+            while (!fitsFacts() && size > 16) facts.style.fontSize = `${--size}px`;
+          }
+          const label = facts.querySelector('.sizes-label');
+          if (!fitsFacts() && label) {
+            let size = parseFloat(getComputedStyle(label).fontSize);
+            while (!fitsFacts() && size > 12) label.style.fontSize = `${--size}px`;
+          }
+          if (!fitsFacts() && grid && grid.children.length) {
+            let chipSize = parseFloat(getComputedStyle(grid.children[0]).fontSize);
+            while (!fitsFacts() && chipSize > 10) {
+              chipSize--;
+              for (const item of grid.children) {
+                item.style.fontSize = `${chipSize}px`;
+                item.style.padding = chipSize >= 14 ? '3px 5px' : '2px 4px';
+                item.style.minWidth = 'auto';
+              }
+              grid.style.gap = chipSize >= 14 ? '4px' : '3px';
+            }
+          }
+          if (!fitsFacts()) throw new Error('El contenido no cabe en .facts.');
           for (const size of grid.children) {
             const rect = size.getBoundingClientRect();
             const gridRect = grid.getBoundingClientRect();

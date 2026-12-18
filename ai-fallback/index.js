@@ -45,7 +45,14 @@ export async function askAI(prompt, systemInstruction = '') {
     );
   }
 
-  const catalog = await getModelCatalog();
+  let catalog = [];
+  try {
+    catalog = await getModelCatalog();
+  } catch (error) {
+    console.warn("No se pudo leer el catálogo de modelos en D1; se continúa con proveedores de respaldo.", {
+      message: String(error.message || error).slice(0, 200),
+    });
+  }
   return runProviderCascade({
     prompt,
     systemInstruction,

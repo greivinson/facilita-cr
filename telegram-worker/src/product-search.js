@@ -3,6 +3,7 @@ const MESSAGE_LIMIT = 4000;
 
 export const BRANDS = [
   { provider: "old-navy", label: "Old Navy", aliases: ["old navy", "oldnavy"] },
+  { provider: "new-balance", label: "New Balance", aliases: ["new balance", "newbalance", "joes new balance outlet", "joe s new balance outlet", "jnbo", "nb"] },
   { provider: "adidas", label: "Adidas", aliases: ["adidas"] },
   { provider: "nike", label: "Nike", aliases: ["nike"] },
   { provider: "simon-coach", label: "Coach (Simon)", aliases: ["simon coach", "coach"] },
@@ -19,6 +20,8 @@ export const GENDERS = [
   { key: "ninos", label: "Niños", words: ["ninos", "nino", "ninas", "nina", "kids", "kid", "boys", "boy", "girls", "girl", "baby", "toddler", "toddlers", "infant"] },
   { key: "unisex", label: "Unisex", words: ["unisex"] },
 ];
+
+export const UNISEX_WORDS = ["unisex", "gender neutral"];
 
 const GENDER_WORDS = Object.fromEntries(GENDERS.flatMap((g) => g.words.map((w) => [w, g.key])));
 const GENDER_LABEL = Object.fromEntries(GENDERS.map((g) => [g.key, g.label]));
@@ -50,6 +53,7 @@ function sqlNormalized(expression) {
 export function brandsList() {
   return "Marcas: " + BRANDS.map((b) => b.label).join(", ") +
     "\nGéneros: " + GENDERS.map((g) => g.label).join(", ") +
+    "\nHombre y Mujer incluyen productos Unisex." +
     "\n\nEjemplos combinados:\n• /marca coach /genero hombre\n• /genero mujer /marca puma\n• /marca old navy mujer descuento\n• /buscar coach chaqueta hombre";
 }
 
@@ -105,7 +109,9 @@ export function parseSearchQuery(input) {
 
 export function detectGender(category, title) {
   for (const text of [category, title]) {
-    const words = normalizeText(typeof text === "string" ? text : "").split(" ").filter(Boolean);
+    const raw = typeof text === "string" ? text : "";
+    if (/\b(?:unisex|gender\s+neutral)\b/i.test(raw)) return "Unisex";
+    const words = normalizeText(raw).split(" ").filter(Boolean);
     for (const word of words) {
       if (GENDER_WORDS[word]) return GENDERS.find((g) => g.key === GENDER_WORDS[word]).label;
     }
@@ -171,7 +177,11 @@ export async function searchProducts(db, input) {
     params.push(brand.provider);
   }
   if (gender) {
-    const words = GENDERS.find((g) => g.key === gender).words;
+    const baseWords = GENDERS.find((g) => g.key === gender).words;
+    const words = gender === "unisex"
+      ? [...new Set([...baseWords, ...UNISEX_WORDS])]
+      : gender === "mujer" || gender === "hombre"
+        ? [...new Set([...baseWords, ...UNISEX_WORDS])] : baseWords;
     const text = `(' ' || ${sqlNormalized("COALESCE(p.categoria, '') || ' ' || p.titulo")} || ' ')`;
     where.push("(" + words.map(() => `${text} LIKE ?`).join(" OR ") + ")");
     params.push(...words.map((word) => `% ${word} %`));

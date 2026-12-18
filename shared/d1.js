@@ -144,6 +144,10 @@ export async function syncHuntedDeals(
       totalCrcEstimado: deal.totalCrcEstimado ?? null,
       membersOnly: deal.membersOnly === true,
       ...(isShopifySimonProvider(providerKey) ? { productId: deal.productId, productBrand: deal.productBrand, color: deal.color } : {}),
+      ...(providerKey === 'new-balance' ? {
+        color: deal.color,
+        promotions: Array.isArray(deal.promotions) ? deal.promotions : [],
+      } : {}),
       sizesChecked: deal.sizesChecked === true,
       ...(deal.sizesChecked === true && typeof deal.sizesCheckedAt === 'string'
         ? { sizesCheckedAt: deal.sizesCheckedAt } : {}),
@@ -247,7 +251,8 @@ export async function syncHuntedDeals(
       const skuSql = variant.sku ? quoteSql(variant.sku) : 'NULL';
       const variantIdSql = isShopifySimonProvider(providerKey) && variant.variantId
         ? quoteSql(String(variant.variantId)) : skuSql;
-      const colorSql = quoteSql(isShopifySimonProvider(providerKey) ? String(deal.color || '') : '');
+      const colorSql = quoteSql(isShopifySimonProvider(providerKey) || providerKey === 'new-balance'
+        ? String(deal.color || '') : '');
       const gtinColumn = hasGtins ? ', gtin' : '';
       const gtinValue = hasGtins ? `, ${variant.gtin ? quoteSql(variant.gtin) : 'NULL'}` : '';
       const gtinUpdate = hasGtins ? 'gtin = COALESCE(excluded.gtin, variantes_producto.gtin),' : '';

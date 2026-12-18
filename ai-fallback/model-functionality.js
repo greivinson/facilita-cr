@@ -13,7 +13,8 @@ export async function recordModelFunctionalityFailure(provider, model, details, 
       `DELETE FROM catalogo_modelos_ia WHERE provider = ${quote(provider)} AND model_id = ${quote(model)}`
     );
   } catch (error) {
-    error.fallbackable = false;
-    throw error;
+    console.warn("No se pudo registrar el modelo fallido en D1; se continúa la cascada.", {
+      message: String(error.message || error).slice(0, 200),
+    });
   }
 }
